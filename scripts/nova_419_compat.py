@@ -84,7 +84,6 @@ static int ksu_handle_inode_event(struct fsnotify_mark *mark, u32 mask, struct i
 
 '''
 s = s[:start] + compat_handlers + s[ops:]
-ops_start = 'static const struct fsnotify_ops ksu_ops = {'
 ops = s.index(ops_start)
 ops_end = s.index('};', ops) + 2
 ops_block = s[ops:ops_end]
@@ -96,4 +95,18 @@ s = s[:ops] + '''static const struct fsnotify_ops ksu_ops = {
 if s.count('KSU_PKG_OBSERVER_OP') != 3:
     raise SystemExit(f'pkg_observer selector count {s.count("KSU_PKG_OBSERVER_OP")}, expected 3')
 p.write_text(s)
-print('Applied Linux 4.19 iopoll/remap/seccomp/mount/fsnotify compatibility patches')
+
+p = Path('KernelSU/kernel/policy/allowlist.c')
+if not p.is_file():
+    raise SystemExit(f'Nova allowlist.c missing at runtime: {p}')
+s = p.read_text()
+marker = 'void ksu_persistent_allow_list() {'
+include = '#include <linux/sched/task.h>\n'
+if s.count(marker) != 1:
+    raise SystemExit(f'allowlist function anchor count {s.count(marker)}, expected 1')
+if s.count(include) != 0:
+    raise SystemExit('allowlist task header already present; refusing duplicate patch')
+s = s.replace(marker, include + marker, 1)
+s = replace_once(s, 'task_work_add(tsk, cb, TWA_RESUME)', 'task_work_add(tsk, cb, true)', 'allowlist task_work notify')
+p.write_text(s)
+print('Applied Linux 4.19 iopoll/remap/seccomp/mount/fsnotify/task_work compatibility patches')
