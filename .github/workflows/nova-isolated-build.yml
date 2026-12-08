@@ -131,12 +131,9 @@ jobs:
           if selected:
               excerpt = '\n'.join(f'{i + 1}: {lines[i]}' for i in sorted(selected))
           elif lines:
-              # No error pattern matched: small logs are published whole, big ones as head+tail,
-              # so an early exit from build.sh is still diagnosable.
-              if len(lines) <= 1500:
-                  rows = list(range(len(lines)))
-              else:
-                  rows = sorted(set(range(min(len(lines), 40))) | set(range(max(0, len(lines) - 160), len(lines))))
+              # No error pattern matched: publish only the log tail, where the
+              # linker/make failure normally is, and keep the newest lines when capping.
+              rows = list(range(max(0, len(lines) - 200), len(lines)))
               excerpt = '\n'.join(f'{i + 1}: {lines[i]}' for i in rows)
           else:
               excerpt = 'No build.log diagnostic captured. Check the failed step details in the Actions run.'
@@ -144,7 +141,7 @@ jobs:
           excerpt = re.sub(r'(?i)(token|password|secret|authorization)(\s*[:=]\s*|\s+)([^\s,;]+)', r'\1\2[REDACTED]', excerpt)
           excerpt = re.sub(r'gh[pousr]_[A-Za-z0-9_]{20,}', '[REDACTED_GITHUB_TOKEN]', excerpt)
           excerpt = re.sub(r'(?i)bearer\s+[A-Za-z0-9._~-]+', 'Bearer [REDACTED]', excerpt)
-          excerpt = excerpt[:12000]
+          excerpt = excerpt[-12000:]
           title = f"Nova build failure diagnostics — run {os.environ['GH_RUN_ID']}"
           body = (
               'Automated, sanitized diagnostic for the isolated enuma / SukiSU Nova / MIUI workflow.\n\n'
