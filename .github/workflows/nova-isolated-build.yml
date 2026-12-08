@@ -61,16 +61,44 @@ jobs:
           USG_SKIPFWUPD: '1'
         run: bash builder/scripts/apply_patches.sh kernel enuma none
 
+      - name: Patch Nova file-wrapper for Linux 4.19
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('kernel/drivers/KernelSU/kernel/infra/file_wrapper.c')
+          if not p.exists():
+              p = Path('kernel/drivers/kernelsu/infra/file_wrapper.c')
+          if not p.exists():
+              raise SystemExit('Nova file_wrapper.c not found; refusing to build unpatched')
+          s = p.read_text()
+          replacements = [
+              ('#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)\nstatic int ksu_wrapper_iopoll', '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\nstatic int ksu_wrapper_iopoll'),
+              ('    p->ops.iopoll = fp->f_op->iopoll ? ksu_wrapper_iopoll : NULL;\n', '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\n    p->ops.iopoll = fp->f_op->iopoll ? ksu_wrapper_iopoll : NULL;\n#endif\n'),
+              ('// no REMAP_FILE_DEDUP: use file_in', '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)\n// no REMAP_FILE_DEDUP: use file_in'),
+              ('    return p;\n}\n\nstatic void ksu_release_file_wrapper', '#endif\n    return p;\n}\n\nstatic void ksu_release_file_wrapper'),
+              ('    p->ops.remap_file_range = fp->f_op->remap_file_range ? ksu_wrapper_remap_file_range : NULL;\n', '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)\n    p->ops.remap_file_range = fp->f_op->remap_file_range ? ksu_wrapper_remap_file_range : NULL;\n#endif\n'),
+          ]
+          for old, new in replacements:
+              n = s.count(old)
+              if n != 1:
+                  raise SystemExit(f'compat patch anchor mismatch ({n}): {old[:90]!r}')
+              s = s.replace(old, new, 1)
+          p.write_text(s)
+          print('Applied Linux <5.1 iopoll and <5.3 remap compatibility guards')
+          PY
+
       - name: Build enuma MIUI kernel with Nova
         working-directory: kernel
         run: |
+          set -o pipefail
           chmod +x build.sh
-          bash build.sh enuma nova miui
+          bash build.sh enuma nova miui 2>&1 | tee ../build.log
 
       - name: Prepare private workflow artifact
+        if: success()
         run: |
           mkdir -p artifacts
-          find kernel -maxdepth 1 -type f -name 'Kernel_*.zip' -exec cp {} artifacts/ \;
+          find kernel -maxdepth 1 -type f -name 'Kernel_*.zip' -exec cp {} artifacts/ \\\;
           test -n "$(ls -A artifacts)" || { echo 'No kernel zip produced'; exit 1; }
           cp kernel/out/.config artifacts/kernel.config
           git -C kernel rev-parse HEAD > artifacts/kernel-source.commit
@@ -79,8 +107,18 @@ jobs:
           ls -lh artifacts
 
       - name: Upload build artifact (no GitHub Release)
+        if: success()
         uses: actions/upload-artifact@v4
         with:
           name: enuma-nova-miui-rebindfix2
           path: artifacts/*
+          retention-days: 7
+
+      - name: Upload complete build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: enuma-nova-build-log
+          path: build.log
+          if-no-files-found: ignore
           retention-days: 7
