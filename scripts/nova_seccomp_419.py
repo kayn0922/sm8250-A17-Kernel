@@ -10,8 +10,8 @@ def replace_once(text, old, new, label):
     return text.replace(old, new, 1)
 
 
-# Nova clears current->seccomp.filter_count, introduced upstream long after 4.19.
-# Backport the field and its accounting so /proc reports and Nova sees coherent state.
+# Nova clears current->seccomp.filter_count, introduced upstream after 4.19.
+# Backport the field plus the standard attach and TSYNC accounting.
 p = Path('include/linux/seccomp.h')
 s = p.read_text()
 anchor = 'struct seccomp {\n\tint mode;\n\tstruct seccomp_filter *filter;'
