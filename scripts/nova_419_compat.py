@@ -209,14 +209,17 @@ for marker in ('flex_array_alloc(sizeof(struct ebitmap)', 'struct filename_trans
     if marker not in sepolicy_src:
         raise SystemExit(f'builtin sepolicy.c missing 4.19 backend marker {marker}')
 
-# This tree builds with -Werror. The policy locals are only touched by the
-# >=5.10 branch, so keep the declaration but tolerate it being unused on 4.19.
-rules_src, unused_policy = re.subn(
-    r'(?m)^    struct selinux_policy \*pol, \*old_pol;$',
-    '    struct selinux_policy *pol __maybe_unused, *old_pol __maybe_unused;',
-    rules_src)
-if unused_policy != 1:
-    raise SystemExit(f'builtin rules.c policy declaration count {unused_policy}, expected 1')
+# This tree builds with -Werror. apply_kernelsu_rules() declares the policy
+# pointers unconditionally while only its >=5.10 branch uses them, so keep the
+# declaration but tolerate it being unused on 4.19. The identical declaration
+# inside handle_sepolicy() is already inside a >=5.10 guard and stays untouched.
+apply_decl = 'void apply_kernelsu_rules(void)\n{\n    struct selinux_policy *pol, *old_pol;'
+if rules_src.count(apply_decl) != 1:
+    raise SystemExit(f'builtin rules.c apply_kernelsu_rules declaration anchor count {rules_src.count(apply_decl)}, expected 1')
+rules_src = rules_src.replace(
+    apply_decl,
+    'void apply_kernelsu_rules(void)\n{\n    struct selinux_policy *pol __maybe_unused, *old_pol __maybe_unused;',
+    1)
 
 # Vendored LSM code keeps helpers for newer layouts; silence pure unused-variable
 # noise for this directory only rather than editing sensitive policy logic.
