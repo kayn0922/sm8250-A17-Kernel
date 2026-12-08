@@ -48,7 +48,7 @@ jobs:
           p = 'builder/scripts/nova_root_patch.py'
           s = open(p, encoding='utf-8').read()
           old = 'git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git -b main --depth=1 KernelSU'
-          new = 'git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git --no-checkout KernelSU && git -C KernelSU checkout 1439545f12bffe0263690ba862139b70ee5f20cf\n        python3 ../builder/scripts/nova_419_compat.py\n        python3 ../builder/scripts/nova_seccomp_419.py'
+          new = 'git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git --no-checkout KernelSU && git -C KernelSU checkout 1439545f12bffe0263690ba862139b70ee5f20cf\n        python3 ../builder/scripts/nova_419_compat.py\n        python3 ../builder/scripts/nova_seccomp_419.py\n        python3 ../builder/scripts/nova_419_link_compat.py'
           if s.count(old) != 1:
               raise SystemExit('Nova clone anchor mismatch; aborting')
           open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
@@ -56,6 +56,7 @@ jobs:
           grep -F '1439545f12bffe0263690ba862139b70ee5f20cf' builder/scripts/nova_root_patch.py
           grep -F 'nova_419_compat.py' builder/scripts/nova_root_patch.py
           grep -F 'nova_seccomp_419.py' builder/scripts/nova_root_patch.py
+          grep -F 'nova_419_link_compat.py' builder/scripts/nova_root_patch.py
 
       - name: Apply kernel and Nova patches
         env:
