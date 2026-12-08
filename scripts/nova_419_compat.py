@@ -123,6 +123,45 @@ if count != 1 and 'task_work_add(tsk, cb, true)' not in s:
 p.write_text(s)
 
 # ---------------------------------------------------------------------------
+# Header layout: 5.x split helpers out of linux/kernel.h (and friends) into
+# dedicated headers that this 4.19 tree simply does not have. Redirect the ones
+# with a known 4.19 home, and abort with the complete list of anything unknown
+# so one build reports every missing header instead of one per round.
+# ---------------------------------------------------------------------------
+INCLUDE_MAP = {
+    'linux/minmax.h': ['linux/kernel.h'],
+    'linux/container_of.h': ['linux/kernel.h'],
+    'linux/align.h': ['linux/kernel.h'],
+    'linux/math.h': ['linux/kernel.h'],
+    'linux/compiler_attributes.h': ['linux/compiler_types.h', 'linux/compiler.h'],
+    'linux/fortify-string.h': ['linux/string.h'],
+    'linux/atomic/atomic.h': ['linux/atomic.h'],
+}
+inc_re = re.compile(r'#include\s+<(linux/[A-Za-z0-9_./-]+\.h)>')
+rewritten = 0
+missing = {}
+for src in sorted(Path('KernelSU/kernel').rglob('*')):
+    if src.suffix not in ('.c', '.h') or not src.is_file():
+        continue
+    text = src.read_text(errors='replace')
+    new_text = text
+    for name in sorted(set(inc_re.findall(text))):
+        if Path('include', name).is_file():
+            continue
+        targets = INCLUDE_MAP.get(name)
+        if not targets:
+            missing.setdefault(name, []).append(str(src))
+            continue
+        new_text = new_text.replace(f'#include <{name}>', '\n'.join(f'#include <{t}>' for t in targets))
+    if new_text != text:
+        src.write_text(new_text)
+        rewritten += 1
+if missing:
+    detail = '; '.join(f'{k} (first used in {v[0]})' for k, v in sorted(missing.items()))
+    raise SystemExit(f'Nova includes absent from this 4.19 tree: {detail}')
+print(f'Redirected 5.x-only kernel headers in {rewritten} Nova file(s)')
+
+# ---------------------------------------------------------------------------
 # SELinux policy engine: 4.19 keeps the policy inside selinux_state.ss->policydb
 # and protects it with policy_rwlock, while Nova mainline edits a >=5.10 style
 # struct selinux_policy under policy_mutex. The upstream `builtin` branch ships
@@ -235,4 +274,4 @@ if '-Wno-unused-variable' not in s:
 Path('KernelSU/kernel/selinux/rules.c').write_text(RULES_PROLOGUE + rules_src)
 Path('KernelSU/kernel/selinux/sepolicy.c').write_text(SEPOLICY_PROLOGUE + sepolicy_src)
 print(f'Replaced Nova SELinux layer with builtin@{SELINUX_PIN} pre-5.10 backend')
-print('Applied Linux 4.19 cpu_spoof, file_wrapper, seccomp_cache, mount, fsnotify, allowlist and SELinux compatibility')
+print('Applied Linux 4.19 cpu_spoof, file_wrapper, seccomp_cache, mount, fsnotify, allowlist, header and SELinux compatibility')
