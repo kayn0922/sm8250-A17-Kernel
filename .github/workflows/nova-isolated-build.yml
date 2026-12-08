@@ -41,18 +41,19 @@ jobs:
           tar -zxf Clang-22.0.0git-20250924.tar.gz
           "$HOME/ZyC-clang/bin/clang" --version | head -2
 
-      - name: Pin Nova integration source
+      - name: Pin Nova source and inject 4.19 patch hook
         run: |
           python3 - <<'PY'
           p = 'builder/scripts/nova_root_patch.py'
           s = open(p, encoding='utf-8').read()
           old = 'git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git -b main --depth=1 KernelSU'
-          new = 'git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git --no-checkout KernelSU && git -C KernelSU checkout 1439545f12bffe0263690ba862139b70ee5f20cf'
+          new = 'git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git --no-checkout KernelSU && git -C KernelSU checkout 1439545f12bffe0263690ba862139b70ee5f20cf\\n        python3 ../builder/scripts/nova_419_compat.py'
           if s.count(old) != 1:
               raise SystemExit('Nova clone anchor mismatch; aborting')
           open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
           PY
           grep -F '1439545f12bffe0263690ba862139b70ee5f20cf' builder/scripts/nova_root_patch.py
+          grep -F 'nova_419_compat.py' builder/scripts/nova_root_patch.py
 
       - name: Apply kernel and Nova patches
         env:
@@ -60,24 +61,6 @@ jobs:
           USG_REBINDFIX: '1'
           USG_SKIPFWUPD: '1'
         run: bash builder/scripts/apply_patches.sh kernel enuma none
-
-      - name: Inject compatibility patch after Nova runtime clone
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path('kernel/build.sh')
-          if not p.is_file():
-              raise SystemExit('patched kernel/build.sh missing')
-          lines = p.read_text().splitlines()
-          matches = [i for i, line in enumerate(lines) if 'git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git' in line and '1439545f12bffe0263690ba862139b70ee5f20cf' in line]
-          if len(matches) != 1:
-              raise SystemExit(f'expected one pinned Nova clone in generated build.sh, found {len(matches)}')
-          i = matches[0]
-          indent = lines[i][:len(lines[i]) - len(lines[i].lstrip())]
-          lines.insert(i + 1, indent + 'python3 ../builder/scripts/nova_419_compat.py')
-          p.write_text('\n'.join(lines) + '\n')
-          print('Inserted 4.19 compatibility patch after Nova runtime checkout')
-          PY
 
       - name: Build enuma MIUI kernel with Nova
         working-directory: kernel
