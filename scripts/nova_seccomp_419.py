@@ -11,13 +11,6 @@ def replace_once(text, old, new, label):
     return text.replace(old, new, 1)
 
 
-def regex_replace_once(text, pattern, repl, label):
-    text, count = re.subn(pattern, repl, text, count=1, flags=re.MULTILINE)
-    if count != 1:
-        raise SystemExit(f'{label} regex match count {count}, expected 1')
-    return text
-
-
 # Nova clears current->seccomp.filter_count, introduced upstream after 4.19.
 # Backport the field plus standard attach and TSYNC accounting.
 p = Path('include/linux/seccomp.h')
@@ -35,7 +28,6 @@ p = Path('kernel/seccomp.c')
 s = p.read_text()
 attach = '\tfilter->prev = current->seccomp.filter;\n\tcurrent->seccomp.filter = filter;'
 s = replace_once(s, attach, attach + '\n\tatomic_inc(&current->seccomp.filter_count);', 'seccomp attach accounting')
-# Match the TSYNC publication independent of indentation or line wrapping.
 pattern = r'(?m)^(\s*)smp_store_release\(\s*&thread->seccomp\.filter\s*,\s*caller->seccomp\.filter\s*\);'
 def add_tsync_count(m):
     indent = m.group(1)
@@ -47,8 +39,12 @@ p.write_text(s)
 
 p = Path('init/init_task.c')
 s = p.read_text()
-anchor = '#ifdef CONFIG_SECURITY\n\t.security = NULL,\n#endif\n};\nEXPORT_SYMBOL(init_task);'
-replacement = '#ifdef CONFIG_SECURITY\n\t.security = NULL,\n#endif\n#ifdef CONFIG_SECCOMP\n\t.seccomp = { .filter_count = ATOMIC_INIT(0) },\n#endif\n};\nEXPORT_SYMBOL(init_task);'
-s = replace_once(s, anchor, replacement, 'init_task seccomp initializer')
+# Insert immediately before the initializer's closing brace, anchored to the
+# following EXPORT_SYMBOL so unrelated initializers cannot match.
+pattern = r'(?m)^};(?=\s*EXPORT_SYMBOL\(init_task\);)'
+replacement = '#ifdef CONFIG_SECCOMP\n\t.seccomp = { .filter_count = ATOMIC_INIT(0) },\n#endif\n};'
+s, count = re.subn(pattern, replacement, s)
+if count != 1:
+    raise SystemExit(f'init_task closing initializer anchor count {count}, expected 1')
 p.write_text(s)
 print('Applied Linux 4.19 seccomp filter_count field and accounting')
