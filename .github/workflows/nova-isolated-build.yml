@@ -61,13 +61,15 @@ jobs:
           USG_SKIPFWUPD: '1'
         run: bash builder/scripts/apply_patches.sh kernel enuma none
 
-      - name: Patch Nova file-wrapper for Linux 4.19
+      - name: Clone pinned Nova and apply Linux 4.19 compatibility patch
         run: |
+          git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git --no-checkout kernel/KernelSU
+          git -C kernel/KernelSU checkout 1439545f12bffe0263690ba862139b70ee5f20cf
           python3 - <<'PY'
           from pathlib import Path
-          p = Path('kernel/drivers/kernelsu/infra/file_wrapper.c')
-          if not p.exists():
-              raise SystemExit('Nova file_wrapper.c not found; refusing to build unpatched')
+          p = Path('kernel/KernelSU/kernel/infra/file_wrapper.c')
+          if not p.is_file():
+              raise SystemExit(f'Nova file_wrapper.c missing: {p}')
           s = p.read_text()
           edits = [
               ('#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 1, 0)\nstatic int ksu_wrapper_iopoll', '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\nstatic int ksu_wrapper_iopoll'),
@@ -82,7 +84,7 @@ jobs:
                   raise SystemExit(f'compat patch anchor mismatch ({n}): {old[:90]!r}')
               s = s.replace(old, new, 1)
           p.write_text(s)
-          print('Applied Linux <5.1 iopoll and <5.3 remap compatibility guards')
+          print('Applied Linux <5.1 iopoll and <5.3 remap guards to', p)
           PY
 
       - name: Build enuma MIUI kernel with Nova
