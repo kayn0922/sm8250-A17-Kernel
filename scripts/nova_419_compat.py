@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard Nova file_operations and seccomp helpers for Linux 4.19."""
+"""Guard Nova file_operations, seccomp, and mount APIs for Linux 4.19."""
 from pathlib import Path
 
 p = Path('KernelSU/kernel/infra/file_wrapper.c')
@@ -32,4 +32,15 @@ if s.count(anchor) != 1:
 if 'SECCOMP_ARCH_NATIVE_NR NR_syscalls' in s:
     raise SystemExit('seccomp compatibility fallback already present; refusing duplicate patch')
 p.write_text(s.replace(anchor, replacement, 1))
-print('Applied Linux 4.19 guards: iopoll/remap callbacks and seccomp native syscall bound')
+
+p = Path('KernelSU/kernel/infra/su_mount_ns.c')
+if not p.is_file():
+    raise SystemExit(f'Nova su_mount_ns.c missing at runtime: {p}')
+s = p.read_text()
+old = '#include <uapi/linux/mount.h>'
+new = '#include <linux/mount.h>'
+count = s.count(old)
+if count != 1:
+    raise SystemExit(f'su_mount_ns header anchor count {count}, expected 1')
+p.write_text(s.replace(old, new, 1))
+print('Applied Linux 4.19 guards for iopoll, remap, seccomp and mount header')
