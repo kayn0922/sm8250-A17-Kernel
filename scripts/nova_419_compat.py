@@ -2,6 +2,7 @@
 """Patch Nova APIs needed by this Linux 4.19 kernel tree."""
 from pathlib import Path
 import re
+import urllib.request
 
 
 def replace_once(text, old, new, label):
@@ -120,4 +121,90 @@ s, count = re.subn(r'(?m)(task_work_add\([^,]+,\s*[^,]+,\s*)TWA_RESUME(\s*\))', 
 if count != 1 and 'task_work_add(tsk, cb, true)' not in s:
     raise SystemExit(f'allowlist task_work replacement count {count}, expected 1')
 p.write_text(s)
-print('Applied Linux 4.19 cpu_spoof, file_wrapper, seccomp_cache, mount, fsnotify and allowlist compatibility')
+
+# ---------------------------------------------------------------------------
+# SELinux policy engine: 4.19 keeps the policy inside selinux_state.ss->policydb
+# and protects it with policy_rwlock, while Nova mainline edits a >=5.10 style
+# struct selinux_policy under policy_mutex. The upstream `builtin` branch ships
+# the very same rule engine with the pre-5.10 backend (flex_array policy db,
+# old filename_trans, rwlock publication), so pin those two files instead of
+# hand rewriting sensitive LSM policy code.
+# ---------------------------------------------------------------------------
+SELINUX_PIN = '4bec532dd447e2852aa8932afa768255350c103a'
+SELINUX_BASE = f'https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/{SELINUX_PIN}/kernel/selinux'
+
+RULES_PROLOGUE = '''#include <linux/version.h>
+#include <linux/types.h>
+#include <linux/slab.h>
+#include <linux/string.h>
+#include <linux/sched.h>
+#include <linux/cpumask.h>
+#include <linux/stop_machine.h>
+#include <linux/rcupdate.h>
+#include <linux/lockdep.h>
+#include <linux/uaccess.h>
+
+#include "klog.h"
+#include "selinux.h"
+#include "sepolicy.h"
+#include "ss/services.h"
+#include "xfrm.h"
+
+#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0) && !defined(KSU_COMPAT_USE_SELINUX_STATE)
+#define KSU_COMPAT_USE_SELINUX_STATE 1
+#endif
+
+'''
+
+SEPOLICY_PROLOGUE = '''#include <linux/version.h>
+#include <linux/types.h>
+#include <linux/slab.h>
+#include <linux/string.h>
+#include <linux/mm.h>
+#include <linux/vmalloc.h>
+#include <linux/flex_array.h>
+#include <linux/printk.h>
+#include <linux/gfp.h>
+
+#include "ss/avtab.h"
+#include "ss/constraint.h"
+#include "ss/ebitmap.h"
+#include "ss/hashtab.h"
+#include "ss/policydb.h"
+#include "ss/services.h"
+#include "ss/symtab.h"
+#include "sepolicy.h"
+#include "klog.h"
+
+'''
+
+
+def fetch(path):
+    url = f'{SELINUX_BASE}/{path}'
+    last = None
+    for _ in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=60) as resp:
+                if resp.status != 200:
+                    raise SystemExit(f'SELinux source fetch {path} returned HTTP {resp.status}')
+                return resp.read().decode('utf-8')
+        except SystemExit:
+            raise
+        except Exception as exc:  # network hiccup: retry
+            last = exc
+    raise SystemExit(f'SELinux source fetch {path} failed: {last}')
+
+rules_src = fetch('rules.c')
+sepolicy_src = fetch('sepolicy.c')
+
+for marker in ('ksu_get_policy_rwlock', 'get_policydb', 'apply_kernelsu_rules_fn'):
+    if marker not in rules_src:
+        raise SystemExit(f'builtin rules.c missing pre-5.10 backend marker {marker}')
+for marker in ('flex_array_alloc(sizeof(struct ebitmap)', 'struct filename_trans key;', 'ksu_type_is_original'):
+    if marker not in sepolicy_src:
+        raise SystemExit(f'builtin sepolicy.c missing 4.19 backend marker {marker}')
+
+Path('KernelSU/kernel/selinux/rules.c').write_text(RULES_PROLOGUE + rules_src)
+Path('KernelSU/kernel/selinux/sepolicy.c').write_text(SEPOLICY_PROLOGUE + sepolicy_src)
+print(f'Replaced Nova SELinux layer with builtin@{SELINUX_PIN} pre-5.10 backend')
+print('Applied Linux 4.19 cpu_spoof, file_wrapper, seccomp_cache, mount, fsnotify, allowlist and SELinux compatibility')
