@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard Nova file_operations, seccomp, and mount APIs for Linux 4.19."""
+"""Patch Nova APIs needed by this Linux 4.19 kernel tree."""
 from pathlib import Path
 
 p = Path('KernelSU/kernel/infra/file_wrapper.c')
@@ -39,8 +39,58 @@ if not p.is_file():
 s = p.read_text()
 old = '#include <uapi/linux/mount.h>'
 new = '#include <linux/mount.h>'
-count = s.count(old)
-if count != 1:
-    raise SystemExit(f'su_mount_ns header anchor count {count}, expected 1')
+if s.count(old) != 1:
+    raise SystemExit(f'su_mount_ns header anchor count {s.count(old)}, expected 1')
 p.write_text(s.replace(old, new, 1))
-print('Applied Linux 4.19 guards for iopoll, remap, seccomp and mount header')
+
+p = Path('KernelSU/kernel/manager/pkg_observer.c')
+if not p.is_file():
+    raise SystemExit(f'Nova pkg_observer.c missing at runtime: {p}')
+s = p.read_text()
+old_handler = '''static int ksu_handle_inode_event(struct fsnotify_mark *mark, u32 mask, struct inode *inode, struct inode *dir, const struct qstr *file_name, u32 cookie) {
+    if (!file_name) return 0;
+    if (mask & FS_ISDIR) return 0;
+    if (file_name->len == 13 && !memcmp(file_name->name, "packages.list", 13)) {
+        pr_info("packages.list detected: %d\\n", mask);
+        ksu_defer_track_throne();
+    }
+    return 0;
+}
+
+static const struct fsnotify_ops ksu_ops = {
+    .handle_inode_event = ksu_handle_inode_event,
+};
+'''
+new_handler = '''#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0)
+static int ksu_handle_event(struct fsnotify_group *group, struct inode *inode, u32 mask,
+                            const void *data, int data_type, const unsigned char *file_name,
+                            u32 cookie, struct fsnotify_iter_info *iter_info) {
+    if (!file_name || (mask & FS_ISDIR)) return 0;
+    if (!strcmp((const char *)file_name, "packages.list")) {
+        pr_info("packages.list detected: %u\\n", mask);
+        ksu_defer_track_throne();
+    }
+    return 0;
+}
+#define KSU_PKG_OBSERVER_OP .handle_event = ksu_handle_event
+#else
+static int ksu_handle_inode_event(struct fsnotify_mark *mark, u32 mask, struct inode *inode, struct inode *dir, const struct qstr *file_name, u32 cookie) {
+    if (!file_name) return 0;
+    if (mask & FS_ISDIR) return 0;
+    if (file_name->len == 13 && !memcmp(file_name->name, "packages.list", 13)) {
+        pr_info("packages.list detected: %d\\n", mask);
+        ksu_defer_track_throne();
+    }
+    return 0;
+}
+#define KSU_PKG_OBSERVER_OP .handle_inode_event = ksu_handle_inode_event
+#endif
+
+static const struct fsnotify_ops ksu_ops = {
+    KSU_PKG_OBSERVER_OP,
+};
+'''
+if s.count(old_handler) != 1:
+    raise SystemExit(f'pkg_observer handler anchor count {s.count(old_handler)}, expected 1')
+p.write_text(s.replace(old_handler, new_handler, 1))
+print('Applied Linux 4.19 iopoll/remap/seccomp/mount/fsnotify compatibility patches')
