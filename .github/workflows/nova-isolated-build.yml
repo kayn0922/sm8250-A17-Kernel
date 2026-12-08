@@ -75,13 +75,28 @@ jobs:
           chmod +x build.sh
           bash build.sh enuma nova miui 2>&1 | tee -a ../build.log
 
+      - name: Upload raw kernel zip fallback
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: enuma-nova-raw-kernel-zip
+          path: |
+            kernel/**/Kernel_*.zip
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Prepare private workflow artifact
         if: success()
         run: |
+          set -o pipefail
           mkdir -p artifacts
-          find kernel -maxdepth 1 -type f -name 'Kernel_*.zip' -exec cp {} artifacts/ +
-          test -n "$(ls -A artifacts)" || { echo 'No kernel zip produced'; exit 1; }
-          cp kernel/out/.config artifacts/kernel.config
+          mapfile -t zips < <(find kernel -type f -name 'Kernel_*.zip' -print)
+          if [ "${#zips[@]}" -eq 0 ]; then echo 'No kernel zip produced'; exit 1; fi
+          cp "${zips[@]}" artifacts/
+          mapfile -t configs < <(find kernel -type f -path '*/out/.config' -print)
+          if [ "${#configs[@]}" -eq 0 ]; then mapfile -t configs < <(find kernel -type f -name '.config' -print); fi
+          if [ "${#configs[@]}" -eq 0 ]; then echo 'No kernel .config produced'; exit 1; fi
+          cp "${configs[0]}" artifacts/kernel.config
           git -C kernel rev-parse HEAD > artifacts/kernel-source.commit
           git -C builder rev-parse HEAD > artifacts/builder.commit
           sha256sum artifacts/* > artifacts/SHA256SUMS
