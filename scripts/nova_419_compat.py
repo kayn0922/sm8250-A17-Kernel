@@ -115,11 +115,8 @@ if not p.is_file():
     raise SystemExit(f'Nova allowlist.c missing at runtime: {p}')
 s = p.read_text()
 if '#include <linux/sched/task.h>' not in s:
-    first_include = re.search(r'(?m)^#include [^\\n]+\\n', s)
-    if not first_include:
-        raise SystemExit('allowlist include block anchor missing')
-    s = s[:first_include.end()] + '#include <linux/sched/task.h>\\n' + s[first_include.end():]
-s, count = re.subn(r'(?m)(task_work_add\\([^,]+,\\s*[^,]+,\\s*)TWA_RESUME(\\s*\\))', r'\\1true\\2', s)
+    s = replace_once(s, '#include <linux/rcupdate.h>\n', '#include <linux/rcupdate.h>\n#include <linux/sched/task.h>\n', 'allowlist task header')
+s, count = re.subn(r'(?m)(task_work_add\([^,]+,\s*[^,]+,\s*)TWA_RESUME(\s*\))', r'\1true\2', s)
 if count != 1 and 'task_work_add(tsk, cb, true)' not in s:
     raise SystemExit(f'allowlist task_work replacement count {count}, expected 1')
 p.write_text(s)
