@@ -16,10 +16,13 @@ p = Path('KernelSU/kernel/extension/cpu_spoof.c')
 if not p.is_file():
     raise SystemExit(f'Nova cpu_spoof.c missing at runtime: {p}')
 s = p.read_text()
-pattern = r'(?ms)^\s*\{\s*struct clocksource \*\*curr_cs_ptr\s*=.*?^\s*\}\s*\n\s*\{\s*enum vdso_clock_mode \*vd_default\s*=.*?^\s*\}\s*'
-s, count = re.subn(pattern, lambda m: '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)\n' + m.group(0) + '#endif\n', s)
-if count != 1 and ('#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)' not in s or 'vdso_clock_mode' in s):
-    raise SystemExit(f'cpu_spoof vDSO clocksource block match count {count}, expected 1')
+start_marker = '                {\n                    struct clocksource **curr_cs_ptr ='
+end_marker = '                {\n                    unsigned long *caps ='
+if start_marker in s and '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)\n' + start_marker not in s:
+    if s.count(start_marker) != 1 or s.count(end_marker) != 1:
+        raise SystemExit('cpu_spoof clocksource block anchors mismatch')
+    s = replace_once(s, start_marker, '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 6, 0)\n' + start_marker, 'cpu_spoof clocksource start')
+    s = replace_once(s, end_marker, '#endif\n\n' + end_marker, 'cpu_spoof clocksource end')
 p.write_text(s)
 
 # Linux 4.19 lacks file_operations.iopoll, REMAP_FILE_DEDUP and remap_file_range.
@@ -112,11 +115,11 @@ if not p.is_file():
     raise SystemExit(f'Nova allowlist.c missing at runtime: {p}')
 s = p.read_text()
 if '#include <linux/sched/task.h>' not in s:
-    first_include = re.search(r'(?m)^#include [^\n]+\n', s)
+    first_include = re.search(r'(?m)^#include [^\\n]+\\n', s)
     if not first_include:
         raise SystemExit('allowlist include block anchor missing')
-    s = s[:first_include.end()] + '#include <linux/sched/task.h>\n' + s[first_include.end():]
-s, count = re.subn(r'(?m)(task_work_add\([^,]+,\s*[^,]+,\s*)TWA_RESUME(\s*\))', r'\1true\2', s)
+    s = s[:first_include.end()] + '#include <linux/sched/task.h>\\n' + s[first_include.end():]
+s, count = re.subn(r'(?m)(task_work_add\\([^,]+,\\s*[^,]+,\\s*)TWA_RESUME(\\s*\\))', r'\\1true\\2', s)
 if count != 1 and 'task_work_add(tsk, cb, true)' not in s:
     raise SystemExit(f'allowlist task_work replacement count {count}, expected 1')
 p.write_text(s)
