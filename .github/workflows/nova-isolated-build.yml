@@ -48,7 +48,7 @@ jobs:
           p = 'builder/scripts/nova_root_patch.py'
           s = open(p, encoding='utf-8').read()
           old = 'git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git -b main --depth=1 KernelSU'
-          new = 'git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git --no-checkout KernelSU && git -C KernelSU checkout 1439545f12bffe0263690ba862139b70ee5f20cf\\n        python3 ../builder/scripts/nova_419_compat.py\\n        python3 ../builder/scripts/nova_seccomp_419.py'
+          new = 'git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git --no-checkout KernelSU && git -C KernelSU checkout 1439545f12bffe0263690ba862139b70ee5f20cf\n        python3 ../builder/scripts/nova_419_compat.py\n        python3 ../builder/scripts/nova_seccomp_419.py'
           if s.count(old) != 1:
               raise SystemExit('Nova clone anchor mismatch; aborting')
           open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
@@ -127,7 +127,18 @@ jobs:
           matches = [i for i, line in enumerate(lines) if keys.search(line)]
           for i in matches[:12]:
               selected.update(range(max(0, i - 2), min(len(lines), i + 3)))
-          excerpt = '\n'.join(f'{i + 1}: {lines[i]}' for i in sorted(selected)) or 'No build.log diagnostic captured. Check the failed step details in the Actions run.'
+          if selected:
+              excerpt = '\n'.join(f'{i + 1}: {lines[i]}' for i in sorted(selected))
+          elif lines:
+              # No error pattern matched: small logs are published whole, big ones as head+tail,
+              # so an early exit from build.sh is still diagnosable.
+              if len(lines) <= 1500:
+                  rows = list(range(len(lines)))
+              else:
+                  rows = sorted(set(range(min(len(lines), 40))) | set(range(max(0, len(lines) - 160), len(lines))))
+              excerpt = '\n'.join(f'{i + 1}: {lines[i]}' for i in rows)
+          else:
+              excerpt = 'No build.log diagnostic captured. Check the failed step details in the Actions run.'
           # Remove common credential formats and cap the issue body size.
           excerpt = re.sub(r'(?i)(token|password|secret|authorization)(\s*[:=]\s*|\s+)([^\s,;]+)', r'\1\2[REDACTED]', excerpt)
           excerpt = re.sub(r'gh[pousr]_[A-Za-z0-9_]{20,}', '[REDACTED_GITHUB_TOKEN]', excerpt)
