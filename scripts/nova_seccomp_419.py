@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Backport seccomp filter_count accounting expected by SukiSU Nova."""
 from pathlib import Path
+import re
 
 
 def replace_once(text, old, new, label):
@@ -10,8 +11,15 @@ def replace_once(text, old, new, label):
     return text.replace(old, new, 1)
 
 
+def regex_replace_once(text, pattern, repl, label):
+    text, count = re.subn(pattern, repl, text, count=1, flags=re.MULTILINE)
+    if count != 1:
+        raise SystemExit(f'{label} regex match count {count}, expected 1')
+    return text
+
+
 # Nova clears current->seccomp.filter_count, introduced upstream after 4.19.
-# Backport the field plus the standard attach and TSYNC accounting.
+# Backport the field plus standard attach and TSYNC accounting.
 p = Path('include/linux/seccomp.h')
 s = p.read_text()
 anchor = 'struct seccomp {\n\tint mode;\n\tstruct seccomp_filter *filter;'
@@ -27,8 +35,14 @@ p = Path('kernel/seccomp.c')
 s = p.read_text()
 attach = '\tfilter->prev = current->seccomp.filter;\n\tcurrent->seccomp.filter = filter;'
 s = replace_once(s, attach, attach + '\n\tatomic_inc(&current->seccomp.filter_count);', 'seccomp attach accounting')
-sync = '\t\tsmp_store_release(&thread->seccomp.filter, caller->seccomp.filter);'
-s = replace_once(s, sync, sync + '\n\t\tatomic_set(&thread->seccomp.filter_count,\n\t\t\t   atomic_read(&caller->seccomp.filter_count));', 'seccomp TSYNC accounting')
+# Match the TSYNC publication independent of indentation or line wrapping.
+pattern = r'(?m)^(\s*)smp_store_release\(\s*&thread->seccomp\.filter\s*,\s*caller->seccomp\.filter\s*\);'
+def add_tsync_count(m):
+    indent = m.group(1)
+    return m.group(0) + '\n' + indent + 'atomic_set(&thread->seccomp.filter_count,\n' + indent + '           atomic_read(&caller->seccomp.filter_count));'
+s, count = re.subn(pattern, add_tsync_count, s)
+if count != 1:
+    raise SystemExit(f'seccomp TSYNC accounting regex match count {count}, expected 1')
 p.write_text(s)
 
 p = Path('init/init_task.c')
