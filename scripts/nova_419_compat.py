@@ -45,4 +45,13 @@ if 'static loff_t ksu_wrapper_remap_file_range(' in s and '#if LINUX_VERSION_COD
     end_marker = '\n}\n\nstatic int ksu_wrapper_fadvise'
     s = replace_once(s, end_marker, '\n}\n#endif\n\nstatic int ksu_wrapper_fadvise', 'remap callback end')
 p.write_text(s)
-print('Applied Linux 4.19 cpu_spoof and file_wrapper compatibility guards')
+
+# Linux 4.19 does not define SECCOMP_ARCH_NATIVE_NR; use its native syscall bound.
+p = Path('KernelSU/kernel/infra/seccomp_cache.c')
+if not p.is_file():
+    raise SystemExit(f'Nova seccomp_cache.c missing at runtime: {p}')
+s = p.read_text()
+if '#ifndef SECCOMP_ARCH_NATIVE_NR' not in s:
+    s = replace_once(s, '#include <linux/seccomp.h>\n', '#include <linux/seccomp.h>\n#include <asm/unistd.h>\n#ifndef SECCOMP_ARCH_NATIVE_NR\n#define SECCOMP_ARCH_NATIVE_NR NR_syscalls\n#endif\n', 'seccomp native syscall fallback')
+p.write_text(s)
+print('Applied Linux 4.19 cpu_spoof, file_wrapper and seccomp_cache compatibility')
