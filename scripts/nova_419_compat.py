@@ -137,6 +137,26 @@ if count != 1 and 'task_work_add(tsk, cb, true)' not in s:
     raise SystemExit(f'allowlist task_work replacement count {count}, expected 1')
 p.write_text(s)
 
+# The mainline SELinux-hide feature is written against the >=5.10 struct
+# selinux_policy and selinux_state.status_page/status_lock ABI. This 4.19 tree
+# has neither, and BakaSU did not provide this feature either. Keep the public
+# entry points as no-ops so the rest of Nova links, without faking any LSM
+# state or weakening the SELinux policy engine used by root/manager.
+p = Path('KernelSU/kernel/feature/selinux_hide.c')
+if not p.is_file():
+    raise SystemExit(f'Nova selinux_hide.c missing at runtime: {p}')
+s = p.read_text(errors='replace')
+if 'struct selinux_policy' in s:
+    p.write_text('''#include "selinux_hide.h"
+
+void ksu_selinux_hide_init(void) {}
+void ksu_selinux_hide_exit(void) {}
+void ksu_selinux_hide_drop_backup_if_unused(void) {}
+void ksu_selinux_hide_handle_second_stage(void) {}
+void ksu_selinux_hide_handle_post_fs_data(void) {}
+''')
+    print('Stubbed selinux_hide feature for Linux 4.19')
+
 # Linux 4.19 task_work_add() takes bool notify, not TWA_RESUME. Sweep the whole
 # Nova tree: mainline gained more callers outside policy/allowlist.c.
 twa_files = 0
