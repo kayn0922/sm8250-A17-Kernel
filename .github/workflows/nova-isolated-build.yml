@@ -38,7 +38,7 @@ jobs:
         run: |
           mkdir -p "$HOME/ZyC-clang" && cd "$HOME/ZyC-clang"
           wget -q https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250924-release/Clang-22.0.0git-20250924.tar.gz
-          tar -zxf Clang-22.0.0git-20250924-release/Clang-22.0.0git-20250924.tar.gz
+          tar -zxf Clang-22.0.0git-20250924.tar.gz
           "$HOME/ZyC-clang/bin/clang" --version | head -2
 
       - name: Pin Nova integration source
