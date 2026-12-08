@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  issues: write
 
 jobs:
   build:
@@ -61,14 +62,17 @@ jobs:
           USG_ROOT_NOVA: '1'
           USG_REBINDFIX: '1'
           USG_SKIPFWUPD: '1'
-        run: bash builder/scripts/apply_patches.sh kernel enuma none
+        run: |
+          set -o pipefail
+          bash builder/scripts/apply_patches.sh kernel enuma none 2>&1 | tee -a build.log
 
       - name: Build enuma MIUI kernel with Nova
+        id: build
         working-directory: kernel
         run: |
           set -o pipefail
           chmod +x build.sh
-          bash build.sh enuma nova miui 2>&1 | tee ../build.log
+          bash build.sh enuma nova miui 2>&1 | tee -a ../build.log
 
       - name: Prepare private workflow artifact
         if: success()
@@ -98,3 +102,60 @@ jobs:
           path: build.log
           if-no-files-found: ignore
           retention-days: 7
+
+      - name: Publish sanitized failure diagnosis
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GH_HEAD_SHA: ${{ github.sha }}
+          GH_EVENT_NAME: ${{ github.event_name }}
+          GH_REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          import urllib.request
+
+          log = Path('build.log')
+          lines = log.read_text(errors='replace').splitlines() if log.exists() else []
+          # Select compiler/patch failure lines plus a small context window. Never publish the full log.
+          keys = re.compile(r'error:|fatal error:|undefined reference|No such file or directory|anchor count|\[FATAL\]|Error [0-9]+|error:.*', re.I)
+          selected = set()
+          matches = [i for i, line in enumerate(lines) if keys.search(line)]
+          for i in matches[:12]:
+              selected.update(range(max(0, i - 2), min(len(lines), i + 3)))
+          excerpt = '\n'.join(f'{i + 1}: {lines[i]}' for i in sorted(selected)) or 'No build.log diagnostic captured. Check the failed step details in the Actions run.'
+          # Remove common credential formats and cap the issue body size.
+          excerpt = re.sub(r'(?i)(token|password|secret|authorization)(\s*[:=]\s*|\s+)([^\s,;]+)', r'\1\2[REDACTED]', excerpt)
+          excerpt = re.sub(r'gh[pousr]_[A-Za-z0-9_]{20,}', '[REDACTED_GITHUB_TOKEN]', excerpt)
+          excerpt = re.sub(r'(?i)bearer\s+[A-Za-z0-9._~-]+', 'Bearer [REDACTED]', excerpt)
+          excerpt = excerpt[:12000]
+          title = f"Nova build failure diagnostics — run {os.environ['GH_RUN_ID']}"
+          body = (
+              'Automated, sanitized diagnostic for the isolated enuma / SukiSU Nova / MIUI workflow.\n\n'
+              f"- Run: {os.environ['GH_RUN_URL']}\n"
+              f"- Commit: `{os.environ['GH_HEAD_SHA']}`\n"
+              f"- Ref: `{os.environ['GH_REF_NAME']}`\n"
+              f"- Trigger: `{os.environ['GH_EVENT_NAME']}`\n\n"
+              'Only selected error lines and nearby context are included; the full build log remains in the Actions artifact.\n\n'
+              '```text\n' + excerpt + '\n```\n'
+          )
+          payload = json.dumps({'title': title, 'body': body}).encode()
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{os.environ['GH_REPOSITORY']}/issues",
+              data=payload,
+              headers={
+                  'Authorization': f"Bearer {os.environ['GH_TOKEN']}",
+                  'Accept': 'application/vnd.github+json',
+                  'X-GitHub-Api-Version': '2022-11-28',
+                  'Content-Type': 'application/json',
+              },
+              method='POST',
+          )
+          with urllib.request.urlopen(req, timeout=30) as response:
+              result = json.load(response)
+          print(f"Published sanitized diagnosis issue: {result['html_url']}")
+          PY
