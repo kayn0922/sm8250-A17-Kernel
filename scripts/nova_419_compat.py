@@ -126,13 +126,16 @@ p.write_text(s)
 # SELinux policy engine: 4.19 keeps the policy inside selinux_state.ss->policydb
 # and protects it with policy_rwlock, while Nova mainline edits a >=5.10 style
 # struct selinux_policy under policy_mutex. The upstream `builtin` branch ships
-# the very same rule engine with the pre-5.10 backend (flex_array policy db,
-# old filename_trans, rwlock publication), so pin those two files instead of
-# hand rewriting sensitive LSM policy code.
+# the same rule engine with the pre-5.10 backend (flex_array policy db, old
+# filename_trans, rwlock publication), so pin those two files instead of hand
+# rewriting sensitive LSM policy code.
 # ---------------------------------------------------------------------------
 SELINUX_PIN = '4bec532dd447e2852aa8932afa768255350c103a'
 SELINUX_BASE = f'https://raw.githubusercontent.com/SukiSU-Nova/SukiSU-Nova/{SELINUX_PIN}/kernel/selinux'
 
+# `builtin` files carry no includes of their own: they are prepended here in the
+# exact order Nova main uses, including lsm_audit.h (4.19 xfrm.h needs struct
+# common_audit_data visible) and uapi/selinux.h (KSU_SEPOLICY_CMD_* constants).
 RULES_PROLOGUE = '''#include <linux/version.h>
 #include <linux/types.h>
 #include <linux/slab.h>
@@ -143,7 +146,9 @@ RULES_PROLOGUE = '''#include <linux/version.h>
 #include <linux/rcupdate.h>
 #include <linux/lockdep.h>
 #include <linux/uaccess.h>
+#include <linux/lsm_audit.h>
 
+#include "uapi/selinux.h"
 #include "klog.h"
 #include "selinux.h"
 #include "sepolicy.h"
@@ -203,6 +208,26 @@ for marker in ('ksu_get_policy_rwlock', 'get_policydb', 'apply_kernelsu_rules_fn
 for marker in ('flex_array_alloc(sizeof(struct ebitmap)', 'struct filename_trans key;', 'ksu_type_is_original'):
     if marker not in sepolicy_src:
         raise SystemExit(f'builtin sepolicy.c missing 4.19 backend marker {marker}')
+
+# This tree builds with -Werror. The policy locals are only touched by the
+# >=5.10 branch, so keep the declaration but tolerate it being unused on 4.19.
+rules_src, unused_policy = re.subn(
+    r'(?m)^    struct selinux_policy \*pol, \*old_pol;$',
+    '    struct selinux_policy *pol __maybe_unused, *old_pol __maybe_unused;',
+    rules_src)
+if unused_policy != 1:
+    raise SystemExit(f'builtin rules.c policy declaration count {unused_policy}, expected 1')
+
+# Vendored LSM code keeps helpers for newer layouts; silence pure unused-variable
+# noise for this directory only rather than editing sensitive policy logic.
+p = Path('KernelSU/kernel/Kbuild')
+if not p.is_file():
+    raise SystemExit(f'Nova Kbuild missing at runtime: {p}')
+s = p.read_text()
+if '-Wno-unused-variable' not in s:
+    anchor = 'ccflags-y += -Wno-declaration-after-statement -Wno-unused-function\n'
+    s = replace_once(s, anchor, anchor + 'ccflags-y += -Wno-unused-variable\n', 'kbuild unused variable flag')
+    p.write_text(s)
 
 Path('KernelSU/kernel/selinux/rules.c').write_text(RULES_PROLOGUE + rules_src)
 Path('KernelSU/kernel/selinux/sepolicy.c').write_text(SEPOLICY_PROLOGUE + sepolicy_src)
