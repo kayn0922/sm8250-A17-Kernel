@@ -100,7 +100,7 @@ p = Path('KernelSU/kernel/policy/allowlist.c')
 if not p.is_file():
     raise SystemExit(f'Nova allowlist.c missing at runtime: {p}')
 s = p.read_text()
-marker = 'void ksu_persistent_allow_list() {'
+marker = 'void ksu_persistent_allow_list()'
 include = '#include <linux/sched/task.h>\n'
 if s.count(marker) != 1:
     raise SystemExit(f'allowlist function anchor count {s.count(marker)}, expected 1')
