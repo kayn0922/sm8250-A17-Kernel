@@ -1,0 +1,86 @@
+name: Isolated SukiSU Nova kernel build
+
+on:
+  push:
+    branches:
+      - nova-cloud-build-20261208
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: elish / nova / miui / rebindfix2
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout builder branch
+        uses: actions/checkout@v4
+        with:
+          path: builder
+
+      - name: Checkout pinned kernel source
+        uses: actions/checkout@v4
+        with:
+          repository: ymdzq/kernel_xiaomi_sm8250_mod
+          ref: 02eeb5a70ffefedfcca91c0621ca795019f8d840
+          fetch-depth: 1
+          path: kernel
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git curl wget bison flex zip bc cpio \
+            libssl-dev ccache python-is-python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Setup ZyC-Clang 22
+        run: |
+          mkdir -p "$HOME/ZyC-clang" && cd "$HOME/ZyC-clang"
+          wget -q https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250924-release/Clang-22.0.0git-20250924.tar.gz
+          tar -zxf Clang-22.0.0git-20250924.tar.gz
+          "$HOME/ZyC-clang/bin/clang" --version | head -2
+
+      - name: Pin Nova integration source
+        run: |
+          python3 - <<'PY'
+          p = 'builder/scripts/nova_root_patch.py'
+          s = open(p, encoding='utf-8').read()
+          old = 'git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git -b main --depth=1 KernelSU'
+          new = 'git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git --no-checkout KernelSU && git -C KernelSU checkout 1439545f12bffe0263690ba862139b70ee5f20cf'
+          if s.count(old) != 1:
+              raise SystemExit('Nova clone anchor mismatch; aborting')
+          open(p, 'w', encoding='utf-8').write(s.replace(old, new, 1))
+          PY
+          grep -F '1439545f12bffe0263690ba862139b70ee5f20cf' builder/scripts/nova_root_patch.py
+
+      - name: Apply kernel and Nova patches
+        env:
+          USG_ROOT_NOVA: '1'
+          USG_REBINDFIX: '1'
+          USG_SKIPFWUPD: '1'
+        run: bash builder/scripts/apply_patches.sh kernel elish none
+
+      - name: Build elish MIUI kernel with Nova
+        working-directory: kernel
+        run: |
+          chmod +x build.sh
+          bash build.sh elish nova miui
+
+      - name: Prepare private workflow artifact
+        run: |
+          mkdir -p artifacts
+          find kernel -maxdepth 1 -type f -name 'Kernel_*.zip' -exec cp {} artifacts/ \;
+          test -n "$(ls -A artifacts)" || { echo 'No kernel zip produced'; exit 1; }
+          cp kernel/out/.config artifacts/kernel.config
+          git -C kernel rev-parse HEAD > artifacts/kernel-source.commit
+          git -C builder rev-parse HEAD > artifacts/builder.commit
+          sha256sum artifacts/* > artifacts/SHA256SUMS
+          ls -lh artifacts
+
+      - name: Upload build artifact (no GitHub Release)
+        uses: actions/upload-artifact@v4
+        with:
+          name: elish-nova-miui-rebindfix2
+          path: artifacts/*
+          retention-days: 7
