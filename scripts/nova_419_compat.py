@@ -111,6 +111,21 @@ s = s[:ops] + 'static const struct fsnotify_ops ksu_ops = {\n    KSU_PKG_OBSERVE
 p.write_text(s)
 
 # Linux 4.19 task_work_add takes bool notify; include declaration for put_task_struct.
+# Linux 4.19 keeps tasklist_lock/init_task and task_pgrp/task_session in
+# separate scheduler headers; Nova mainline gets them transitively.
+p = Path('KernelSU/kernel/supercall/dispatch.c')
+if not p.is_file():
+    raise SystemExit(f'Nova dispatch.c missing at runtime: {p}')
+s = p.read_text()
+include_anchor = '#include <linux/thread_info.h>\n'
+if s.count(include_anchor) != 1:
+    raise SystemExit(f'dispatch include anchor count {s.count(include_anchor)}, expected 1')
+if '#include <linux/sched/task.h>' not in s:
+    s = replace_once(s, include_anchor,
+                     include_anchor + '#include <linux/sched/task.h>\n#include <linux/sched/signal.h>\n',
+                     'dispatch scheduler headers')
+p.write_text(s)
+
 p = Path('KernelSU/kernel/policy/allowlist.c')
 if not p.is_file():
     raise SystemExit(f'Nova allowlist.c missing at runtime: {p}')
