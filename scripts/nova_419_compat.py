@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Guard Nova file_operations callbacks unavailable in Linux 4.19."""
+"""Guard Nova file_operations and seccomp helpers for Linux 4.19."""
 from pathlib import Path
 
 p = Path('KernelSU/kernel/infra/file_wrapper.c')
@@ -17,7 +17,19 @@ edits = [
 for old, new in edits:
     count = s.count(old)
     if count != 1:
-        raise SystemExit(f'compatibility patch anchor count {count}, expected 1: {old[:90]!r}')
+        raise SystemExit(f'file_wrapper patch anchor count {count}, expected 1: {old[:90]!r}')
     s = s.replace(old, new, 1)
 p.write_text(s)
-print('Applied Linux 4.19 guards for iopoll and >=5.3 remap callbacks')
+
+p = Path('KernelSU/kernel/infra/seccomp_cache.c')
+if not p.is_file():
+    raise SystemExit(f'Nova seccomp_cache.c missing at runtime: {p}')
+s = p.read_text()
+anchor = 'struct action_cache {'
+replacement = '#include <asm/unistd.h>\n#ifndef SECCOMP_ARCH_NATIVE_NR\n#define SECCOMP_ARCH_NATIVE_NR NR_syscalls\n#endif\n\n' + anchor
+if s.count(anchor) != 1:
+    raise SystemExit(f'seccomp_cache patch anchor count {s.count(anchor)}, expected 1')
+if 'SECCOMP_ARCH_NATIVE_NR NR_syscalls' in s:
+    raise SystemExit('seccomp compatibility fallback already present; refusing duplicate patch')
+p.write_text(s.replace(anchor, replacement, 1))
+print('Applied Linux 4.19 guards: iopoll/remap callbacks and seccomp native syscall bound')
