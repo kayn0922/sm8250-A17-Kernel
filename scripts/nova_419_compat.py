@@ -2,6 +2,14 @@
 """Patch Nova APIs needed by this Linux 4.19 kernel tree."""
 from pathlib import Path
 
+
+def replace_once(text, old, new, label):
+    count = text.count(old)
+    if count != 1:
+        raise SystemExit(f'{label} anchor count {count}, expected 1')
+    return text.replace(old, new, 1)
+
+
 p = Path('KernelSU/kernel/infra/file_wrapper.c')
 if not p.is_file():
     raise SystemExit(f'Nova file_wrapper.c missing at runtime: {p}')
@@ -15,10 +23,7 @@ edits = [
     ('    p->ops.remap_file_range = fp->f_op->remap_file_range ? ksu_wrapper_remap_file_range : NULL;\n', '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 3, 0)\n    p->ops.remap_file_range = fp->f_op->remap_file_range ? ksu_wrapper_remap_file_range : NULL;\n#endif\n'),
 ]
 for old, new in edits:
-    count = s.count(old)
-    if count != 1:
-        raise SystemExit(f'file_wrapper patch anchor count {count}, expected 1: {old[:90]!r}')
-    s = s.replace(old, new, 1)
+    s = replace_once(s, old, new, 'file_wrapper')
 p.write_text(s)
 
 p = Path('KernelSU/kernel/infra/seccomp_cache.c')
@@ -37,31 +42,22 @@ p = Path('KernelSU/kernel/infra/su_mount_ns.c')
 if not p.is_file():
     raise SystemExit(f'Nova su_mount_ns.c missing at runtime: {p}')
 s = p.read_text()
-old = '#include <uapi/linux/mount.h>'
-new = '#include <linux/mount.h>'
-if s.count(old) != 1:
-    raise SystemExit(f'su_mount_ns header anchor count {s.count(old)}, expected 1')
-p.write_text(s.replace(old, new, 1))
+s = replace_once(s, '#include <uapi/linux/mount.h>', '#include <linux/mount.h>', 'su_mount_ns header')
+p.write_text(s)
 
 p = Path('KernelSU/kernel/manager/pkg_observer.c')
 if not p.is_file():
     raise SystemExit(f'Nova pkg_observer.c missing at runtime: {p}')
 s = p.read_text()
-old_handler = '''static int ksu_handle_inode_event(struct fsnotify_mark *mark, u32 mask, struct inode *inode, struct inode *dir, const struct qstr *file_name, u32 cookie) {
-    if (!file_name) return 0;
-    if (mask & FS_ISDIR) return 0;
-    if (file_name->len == 13 && !memcmp(file_name->name, "packages.list", 13)) {
-        pr_info("packages.list detected: %d\\n", mask);
-        ksu_defer_track_throne();
-    }
-    return 0;
-}
-
-static const struct fsnotify_ops ksu_ops = {
-    .handle_inode_event = ksu_handle_inode_event,
-};
-'''
-new_handler = '''#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0)
+handler_start = 'static int ksu_handle_inode_event('
+ops_start = 'static const struct fsnotify_ops ksu_ops = {'
+if s.count(handler_start) != 1 or s.count(ops_start) != 1:
+    raise SystemExit(f'pkg_observer markers: handler={s.count(handler_start)}, ops={s.count(ops_start)}; expected 1 each')
+start = s.index(handler_start)
+ops = s.index(ops_start)
+if ops <= start:
+    raise SystemExit('pkg_observer handler/ops order unexpected')
+compat_handlers = '''#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 0, 0)
 static int ksu_handle_event(struct fsnotify_group *group, struct inode *inode, u32 mask,
                             const void *data, int data_type, const unsigned char *file_name,
                             u32 cookie, struct fsnotify_iter_info *iter_info) {
@@ -86,11 +82,18 @@ static int ksu_handle_inode_event(struct fsnotify_mark *mark, u32 mask, struct i
 #define KSU_PKG_OBSERVER_OP .handle_inode_event = ksu_handle_inode_event
 #endif
 
-static const struct fsnotify_ops ksu_ops = {
-    KSU_PKG_OBSERVER_OP,
-};
 '''
-if s.count(old_handler) != 1:
-    raise SystemExit(f'pkg_observer handler anchor count {s.count(old_handler)}, expected 1')
-p.write_text(s.replace(old_handler, new_handler, 1))
+s = s[:start] + compat_handlers + s[ops:]
+ops_start = 'static const struct fsnotify_ops ksu_ops = {'
+ops = s.index(ops_start)
+ops_end = s.index('};', ops) + 2
+ops_block = s[ops:ops_end]
+if '.handle_inode_event = ksu_handle_inode_event' not in ops_block or ops_block.count('.handle_inode_event = ksu_handle_inode_event') != 1:
+    raise SystemExit('pkg_observer fsnotify ops field anchor mismatch')
+s = s[:ops] + '''static const struct fsnotify_ops ksu_ops = {
+    KSU_PKG_OBSERVER_OP,
+};''' + s[ops_end:]
+if s.count('KSU_PKG_OBSERVER_OP') != 3:
+    raise SystemExit(f'pkg_observer selector count {s.count("KSU_PKG_OBSERVER_OP")}, expected 3')
+p.write_text(s)
 print('Applied Linux 4.19 iopoll/remap/seccomp/mount/fsnotify compatibility patches')
