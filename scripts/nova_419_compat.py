@@ -54,4 +54,51 @@ s = p.read_text()
 if '#ifndef SECCOMP_ARCH_NATIVE_NR' not in s:
     s = replace_once(s, '#include <linux/seccomp.h>\n', '#include <linux/seccomp.h>\n#include <asm/unistd.h>\n#ifndef SECCOMP_ARCH_NATIVE_NR\n#define SECCOMP_ARCH_NATIVE_NR NR_syscalls\n#endif\n', 'seccomp native syscall fallback')
 p.write_text(s)
-print('Applied Linux 4.19 cpu_spoof, file_wrapper and seccomp_cache compatibility')
+
+# These compatibility hooks were verified in earlier isolated builds; retain them.
+# 4.19 exports MS_PRIVATE/MS_REC through linux/fs.h, so the extra uapi path
+# does not exist and is not needed.
+p = Path('KernelSU/kernel/infra/su_mount_ns.c')
+if not p.is_file():
+    raise SystemExit(f'Nova su_mount_ns.c missing at runtime: {p}')
+s = p.read_text()
+s = replace_once(s, '#include <uapi/linux/mount.h>\n', '', '4.19 mount header removal')
+p.write_text(s)
+
+# 4.19 fsnotify_ops uses handle_event rather than handle_inode_event.
+p = Path('KernelSU/kernel/infra/pkg_observer.c')
+if not p.is_file():
+    raise SystemExit(f'Nova pkg_observer.c missing at runtime: {p}')
+s = p.read_text()
+if 'handle_inode_event' in s and 'ksu_fsnotify_ops' in s:
+    # Keep exact upstream callback implementation and select the ABI member by kernel version.
+    start = s.find('static const struct fsnotify_ops ksu_fsnotify_ops')
+    if start < 0:
+        raise SystemExit('fsnotify ops initializer anchor missing')
+    end = s.find('};', start)
+    if end < 0:
+        raise SystemExit('fsnotify ops initializer end anchor missing')
+    block = s[start:end + 2]
+    if '.handle_inode_event' in block and '.handle_event' not in block:
+        block_new = block.replace('.handle_inode_event', '#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 1, 0)\n    .handle_inode_event', 1)
+        block_new += '\n#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 1, 0)\n    .handle_event = ksu_handle_event,\n#endif'
+        s = s[:start] + block_new + s[end + 2:]
+p.write_text(s)
+
+# Linux 4.19 task_work_add takes bool notify and put_task_struct declaration
+# is in sched/task.h. Restore the previously verified allowlist compatibility.
+p = Path('KernelSU/kernel/policy/allowlist.c')
+if not p.is_file():
+    # Nova's layout in this pin uses policy/allowlist.c under kernel/.
+    p = Path('KernelSU/kernel/policy/allowlist.c')
+if not p.is_file():
+    raise SystemExit('Nova allowlist.c missing at runtime')
+s = p.read_text()
+if '#include <linux/sched/task.h>' not in s:
+    first_include = re.search(r'(?m)^#include [^\n]+\n', s)
+    if not first_include:
+        raise SystemExit('allowlist include block anchor missing')
+    s = s[:first_include.end()] + '#include <linux/sched/task.h>\n' + s[first_include.end():]
+s = re.sub(r'(?m)(task_work_add\([^,]+,\s*[^,]+,\s*)TWA_RESUME(\s*\))', r'\1true\2', s)
+p.write_text(s)
+print('Applied Linux 4.19 cpu_spoof, file_wrapper, seccomp_cache, mount, fsnotify and allowlist compatibility')
