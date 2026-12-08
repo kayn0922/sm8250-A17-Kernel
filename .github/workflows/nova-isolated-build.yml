@@ -41,7 +41,7 @@ jobs:
           tar -zxf Clang-22.0.0git-20250924.tar.gz
           "$HOME/ZyC-clang/bin/clang" --version | head -2
 
-      - name: Pin Nova source and inject 4.19 patch hook
+      - name: Pin Nova integration and 4.19 patch hook
         run: |
           python3 - <<'PY'
           p = 'builder/scripts/nova_root_patch.py'
