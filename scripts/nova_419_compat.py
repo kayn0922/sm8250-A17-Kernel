@@ -137,6 +137,19 @@ if count != 1 and 'task_work_add(tsk, cb, true)' not in s:
     raise SystemExit(f'allowlist task_work replacement count {count}, expected 1')
 p.write_text(s)
 
+# Linux 4.19 task_work_add() takes bool notify, not TWA_RESUME. Sweep the whole
+# Nova tree: mainline gained more callers outside policy/allowlist.c.
+twa_files = 0
+for src in sorted(Path('KernelSU/kernel').rglob('*')):
+    if src.suffix not in ('.c', '.h') or not src.is_file():
+        continue
+    s = src.read_text(errors='replace')
+    new_s, n = re.subn(r'(?m)(task_work_add\([^,]+,\s*[^,]+,\s*)TWA_RESUME(\s*\))', r'\1true\2', s)
+    if n:
+        src.write_text(new_s)
+        twa_files += n
+print(f'Replaced TWA_RESUME with true in {twa_files} task_work_add call(s)')
+
 # ---------------------------------------------------------------------------
 # Header layout: 5.x split helpers out of linux/kernel.h (and friends) into
 # dedicated headers that this 4.19 tree simply does not have. Redirect the ones
