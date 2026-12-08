@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build:
-    name: elish / nova / miui / rebindfix2
+    name: enuma / nova / miui / rebindfix2
     runs-on: ubuntu-latest
     timeout-minutes: 360
     steps:
@@ -59,18 +59,18 @@ jobs:
           USG_ROOT_NOVA: '1'
           USG_REBINDFIX: '1'
           USG_SKIPFWUPD: '1'
-        run: bash builder/scripts/apply_patches.sh kernel elish none
+        run: bash builder/scripts/apply_patches.sh kernel enuma none
 
-      - name: Build elish MIUI kernel with Nova
+      - name: Build enuma MIUI kernel with Nova
         working-directory: kernel
         run: |
           chmod +x build.sh
-          bash build.sh elish nova miui
+          bash build.sh enuma nova miui
 
       - name: Prepare private workflow artifact
         run: |
           mkdir -p artifacts
-          find kernel -maxdepth 1 -type f -name 'Kernel_*.zip' -exec cp {} artifacts/ \;
+          find kernel -maxdepth 1 -type f -name 'Kernel_*.zip' -exec cp {} artifacts/ \\;
           test -n "$(ls -A artifacts)" || { echo 'No kernel zip produced'; exit 1; }
           cp kernel/out/.config artifacts/kernel.config
           git -C kernel rev-parse HEAD > artifacts/kernel-source.commit
@@ -81,6 +81,6 @@ jobs:
       - name: Upload build artifact (no GitHub Release)
         uses: actions/upload-artifact@v4
         with:
-          name: elish-nova-miui-rebindfix2
+          name: enuma-nova-miui-rebindfix2
           path: artifacts/*
           retention-days: 7
