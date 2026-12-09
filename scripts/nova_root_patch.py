@@ -16,6 +16,9 @@ Why builtin-new (not main):
   * builtin-new is a unity build (single ksu.o) with its own Makefile, so the
     integration is the standard setup.sh symlink (kernel/ -> drivers/kernelsu)
     plus drivers/Makefile + drivers/Kconfig wiring.
+  * KSU must be built-in (=y), NOT a module (=m): builtin-new references core
+    kernel symbols (selinux_state, security_hook_heads, _stext, ...) that are
+    not EXPORT_SYMBOL'd, so MODPOST fails if compiled as kernelsu.ko.
 
 Everything else (MIUI DTS, toolchain, guards, AnyKernel3 packing) stays
 byte-identical to the 7119 baseline. Invoked by apply_patches.sh when
@@ -99,10 +102,10 @@ old_cfg = (
 )
 new_cfg = (
     '    if [ "$KSU_VERSION" = "nova" ]; then\n'
-    '        # builtin-new: LSM hooks on 4.19; KPM auto-off on <5.10.\n'
+    '        # builtin-new: must be built-in (=y), LSM hooks on 4.19, KPM auto-off on <5.10.\n'
     '        scripts/config --file out/.config -e SECURITY_SELINUX\n'
     '        scripts/config --file out/.config -e SECCOMP\n'
-    '        scripts/config --file out/.config -m KSU\n'
+    '        scripts/config --file out/.config -e KSU\n'
     '        scripts/config --file out/.config -e KSU_LSM_SECURITY_HOOKS\n'
     '        scripts/config --file out/.config -e KALLSYMS\n'
     '        scripts/config --file out/.config -e KALLSYMS_ALL\n'
