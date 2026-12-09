@@ -53,7 +53,7 @@ sub(
 nova_branch = (
     '    nova)\n'
     '        KSU_ZIP_STR=SukiSU_Nova\n'
-    '        echo "SukiSU-Nova (builtin-new) is enabled"\n'
+    '        echo "SukiSU-Nova is enabled (builtin-new downstream branch)"\n'
     '        if [ ! -d "KernelSU" ]; then\n'
     '            git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git --no-checkout KernelSU\n'
     '            git -C KernelSU checkout ' + NOVA_COMMIT + '\n'
