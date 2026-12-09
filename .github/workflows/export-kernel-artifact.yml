@@ -26,19 +26,28 @@ jobs:
           github-token: ${{ github.token }}
           path: downloaded
 
+      - name: Download build log from run 48229755175
+        uses: actions/download-artifact@v4
+        with:
+          name: enuma-nova-builtin-build-log
+          run-id: 48229755175
+          github-token: ${{ github.token }}
+          path: logdown
+
       - name: Commit kernel zip into dist/
         run: |
           set -e
-          ls -lh downloaded
+          ls -lh downloaded logdown || true
           rm -f dist/Kernel_*.zip dist/SHA256SUMS
-          mkdir -p dist
+          mkdir -p dist/logs
           cp downloaded/Kernel_*.zip dist/
           cp downloaded/kernel.config dist/ 2>/dev/null || true
           cp downloaded/kernel-source.commit dist/ 2>/dev/null || true
+          cp -f logdown/build.log dist/logs/build-r4.log 2>/dev/null || true
           echo '48229755175' > dist/SOURCE_RUN_ID
           sha256sum dist/Kernel_*.zip > dist/SHA256SUMS
           git config user.name 'artifact-export'
           git config user.email 'artifact-export@users.noreply.github.com'
           git add -f dist
-          git commit -m 'Export builtin-new Nova kernel zip (run 48229755175) for local flash' || echo 'nothing to commit'
+          git commit -m 'Export kernel zip + build log (run 48229755175)' || echo 'nothing to commit'
           git push origin HEAD:nova-export-20261209
