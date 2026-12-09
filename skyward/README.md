@@ -30,6 +30,12 @@ skyward-<date>-<device>.img   ← boot 镜像，128 MiB，带 AVB footer
 因为 packer 正是要覆盖它。底座里 `system/etc/init/hw/init.rc` 的 `on boot → class_start default`
 会把 `service recovery /system/bin/recovery` 拉起，Skyward 由此接管。
 
+还有一处必须一并处理：packer 会把 `system/bin/{7za,avbctl,resetprop,unzip,zstd}` 全部改成指向
+`recovery` 的软链（`Ramdisk::link`），遇到**实体文件**就直接失败（`… is not a link`）。原厂 recovery
+这五个都没有（它的 `unzip` 本来就是指向 `ziptool` 的软链），但 TWRP 把 `avbctl`（157 KB）和 magisk 的
+`resetprop`（10 KB）作为真文件放了进来——第一次 CI 就停在这里。脚本现在把这五个路径上的实体文件一并剥掉，
+软链原样留给 packer 改写。
+
 工作流：`.github/workflows/build-skyward.yml`
 
 | 步骤 | 做什么 |
@@ -47,7 +53,14 @@ skyward-<date>-<device>.img   ← boot 镜像，128 MiB，带 AVB footer
 ## 2. 跑之前：把底座镜像放到一个能下载的地方
 
 底座是**整分区镜像**（128 MiB，末尾 `AVBf`）。GitHub 单文件上限 100 MiB，**不能提交进仓库**，
-所以工作流从 `base_url` 下载。最省事的三条路：
+所以工作流从 `base_url` 下载。**底座已经传好，直接用它：**
+
+```
+https://github.com/kayn0922/sm8250-A17-Kernel/releases/download/skyward-base-enuma/twtp-enuma.img
+```
+
+（Release tag `skyward-base-enuma`，资产 `twtp-enuma.img`，134,217,728 字节。）换设备或换底座时，
+按下面任一方式重新放置：
 
 1. **本仓库 Release 资产**（推荐）：Releases → Draft a new release → 把镜像拖进去 → 发布，
    然后把 `https://github.com/kayn0922/sm8250-A17-Kernel/releases/download/<tag>/<file>.img` 填进 `base_url`。
@@ -76,7 +89,21 @@ Actions → **Build Skyward Recovery** → Run workflow：
 | `skyward_ref` | `main` | 分支 / tag / commit，建议锁 commit |
 | `publish` | `true` | 成功后建 Release 并上传镜像 |
 
-耗时主要在建 Rust：首次约 25–40 分钟（NDK 下载 + 全工作区编译），有 rust-cache 之后快很多。
+耗时主要在建 Rust：实测（ubuntu-26.04 runner、NDK r29）从派发到出包约 **5.5 分钟**，
+其中编译 `skyward` + 静态 `system-init` + `skyward-pack` 约 4 分钟；缓存命中后更快。
+
+已产出的镜像（可直接下载）：
+
+```
+https://github.com/kayn0922/sm8250-A17-Kernel/releases/download/skyward-48239279454/skyward-20261209-0557-enuma.zip
+sha256 a456590a7444f994ed6a7d31f5fb8ef1e97547dd297561722a58edf98d04ca1f
+```
+
+镜像结构已逐项核对：`ANDROID!` v3、内核 50,833,424 字节与底座**逐字节相同**、ramdisk 50,380,721 字节
+（LZ4 legacy，`02214c18`）、`system/bin/recovery` 10,531,880 字节、五个命令全为 `120755 → recovery`、
+`skyward/{system-init,device.toml,MiSansVF.ttf,KirkMono-*}`、`task_profiles.json`、`skyward-mtp.rc` 齐备，
+末尾 `AVBf` 落在 101,220,352、vbmeta 512 字节、rollback index 0（与底座一致），整 128 MiB。
+Skyward 的动态依赖只有 `libdl/libm/libc`，均由原厂 ramdisk 的 bionic 提供。
 
 ---
 
