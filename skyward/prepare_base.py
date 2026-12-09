@@ -3,8 +3,10 @@
 
 A TWRP image for this board sits on the stock recovery ramdisk: the same init,
 adbd, sepolicy and libraries, with TWRP's own tree added beside them. skyward-pack
-refuses a ramdisk that still carries that tree (twres/, FFiles), so this strips it,
-keeps the stock ramdisk and the AVB footer, and lets the packer build on it.
+refuses a ramdisk that still carries that tree (twres/, FFiles), and it only reads
+a ramdisk in LZ4 legacy framing, which a TWRP ramdisk is not (gzip). So this strips
+the tree, re-packs the ramdisk as LZ4 legacy, keeps the kernel and the AVB footer,
+and hands the packer something it will build on.
 
 Usage: prepare_base.py <base.img> <out.img>
 """
@@ -13,9 +15,12 @@ import argparse
 import gzip
 import io
 import struct
+import subprocess
 import sys
 
 PAGE = 4096
+LZ4_LEGACY = b"\x02\x21\x4c\x18"
+LZ4_ARGS = ["lz4", "-l", "-12", "--favor-decSpeed", "-c"]
 
 # TWRP's own tree. system/bin/recovery is kept: the packer replaces it.
 DROP_PREFIXES = ("twres/", "customzip/", "sbin/")
@@ -46,20 +51,29 @@ def align(n, a=PAGE):
     return (n + a - 1) // a * a
 
 
+def lz4(args, data):
+    try:
+        p = subprocess.run(args, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    except FileNotFoundError:
+        raise SystemExit("lz4 is not installed (apt-get install lz4); the ramdisk must be LZ4 legacy")
+    if p.returncode != 0:
+        raise SystemExit("lz4 failed: " + p.stderr.decode("utf-8", "replace").strip())
+    return p.stdout
+
+
 def parse_header(img):
     if img[:8] != b"ANDROID!":
         raise SystemExit("not an Android boot image: no ANDROID! magic")
     version = struct.unpack_from("<I", img, 40)[0]
     if version < 3:
         raise SystemExit("boot image header v%d; only v3/v4 is handled" % version)
-    kernel_size, ramdisk_size, os_version, header_size = struct.unpack_from("<4I", img, 8)
+    kernel_size, ramdisk_size, os_version = struct.unpack_from("<3I", img, 8)
     cmdline = img[44:44 + 1536].split(b"\0")[0].decode("utf-8", "replace")
     return {
         "version": version,
         "kernel_size": kernel_size,
         "ramdisk_size": ramdisk_size,
         "os_version": os_version,
-        "header_size": header_size,
         "cmdline": cmdline,
         "kernel_off": PAGE,
         "ramdisk_off": PAGE + align(kernel_size),
@@ -69,10 +83,8 @@ def parse_header(img):
 def decompress_ramdisk(blob):
     if blob[:2] == b"\x1f\x8b":
         return gzip.decompress(blob)
-    if blob[:4] == b"\x28\xb5\x2f\xfd":
-        raise SystemExit("ramdisk is zstd; this script only handles gzip")
-    if blob[:4] == b"\x04\x22\x4d\x18":
-        raise SystemExit("ramdisk is lz4; this script only handles gzip")
+    if blob[:4] == LZ4_LEGACY:
+        return lz4(["lz4", "-d", "-c"], blob)
     raise SystemExit("unknown ramdisk compression: " + blob[:8].hex())
 
 
@@ -164,8 +176,10 @@ def main():
     if any(n == "FFiles" or n.startswith("twres") for n in names):
         raise SystemExit("TWRP tree survived the strip")
 
-    new_rd = gzip.compress(write_cpio(kept), 9, mtime=0)
-    print("repacked    ramdisk %d bytes" % len(new_rd))
+    new_rd = lz4(LZ4_ARGS, write_cpio(kept))
+    if new_rd[:4] != LZ4_LEGACY:
+        raise SystemExit("lz4 did not write legacy framing; skyward-pack reads nothing else")
+    print("repacked    ramdisk %d bytes (lz4 legacy)" % len(new_rd))
 
     kernel = img[h["kernel_off"]:h["kernel_off"] + h["kernel_size"]]
     header = bytearray(img[:PAGE])
