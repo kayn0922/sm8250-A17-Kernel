@@ -1,17 +1,219 @@
 name: Build Skyward Recovery
+
+# Skyward is a recovery written from scratch in Rust (https://github.com/kirklin/skyward).
+# It does not patch a kernel: it replaces the recovery service inside a *stock*
+# recovery ramdisk, keeping that ramdisk's init, adbd, SELinux policy and libraries.
+#
+# This board (sm8250, elish/enuma/dagu) has no recovery partition -- recovery lives in
+# the ramdisk of `boot`. So the image built here is a boot image: the kernel of the base
+# image it is built on, plus Skyward's ramdisk, padded to the whole boot partition and
+# ending in an AVB footer. Boot it with `fastboot boot` (temporary) or flash it to `boot`.
+#
+# The base must be a full partition image ending in an AVB footer. A TWRP image for this
+# board works: it sits on the stock recovery ramdisk and only adds files beside it, which
+# `skyward/prepare_base.py` strips again, so the packer accepts it.
+
 on:
   workflow_dispatch:
     inputs:
       device:
-        description: probe
+        description: 'Device codename; reads skyward/device/<codename>.toml'
         required: true
         default: 'enuma'
         type: choice
         options: [enuma, elish]
+      base_url:
+        description: 'Direct link to the base boot/recovery image (whole partition, AVB footer)'
+        required: true
+        type: string
+      base_sha256:
+        description: 'SHA-256 of the base image (empty = do not check)'
+        required: false
+        default: '978120db50ce8e3737191266d4cdd76fcdac3d7d3218cff637fcb8c7314b752f'
+        type: string
+      skyward_ref:
+        description: 'kirklin/skyward branch, tag or commit to build'
+        required: true
+        default: 'main'
+        type: string
+      publish:
+        description: 'Create a Release with the image when the build succeeds'
+        required: true
+        default: true
+        type: boolean
+
 permissions:
   contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  DEVICE: ${{ inputs.device }}
+
 jobs:
   build:
+    name: ${{ inputs.device }} / ${{ inputs.skyward_ref }}
     runs-on: ubuntu-latest
+    timeout-minutes: 240
+
     steps:
-      - run: echo probe
+      - name: Checkout this builder
+        uses: actions/checkout@v4
+        with:
+          path: builder
+
+      - name: Checkout Skyward
+        uses: actions/checkout@v4
+        with:
+          repository: kirklin/skyward
+          ref: ${{ inputs.skyward_ref }}
+          path: skyward-src
+          submodules: false
+
+      - name: Record what is being built
+        run: |
+          echo "skyward $(git -C skyward-src rev-parse HEAD)" | tee build-info.txt
+          echo "device  $DEVICE" | tee -a build-info.txt
+          grep -E '^(codename|model|ab) ' builder/skyward/device/$DEVICE.toml || true
+
+      # Beats the packer's own guard: it refuses a ramdisk that still holds TWRP's
+      # tree, and this board has no stock recovery package to take a base from.
+      - name: Put this device's configuration in place
+        run: |
+          test -f "builder/skyward/device/$DEVICE.toml"
+          cp "builder/skyward/device/$DEVICE.toml" "skyward-src/devices/$DEVICE.toml"
+          python3 - "$DEVICE" <<'PY'
+          import sys, tomllib
+          d = tomllib.load(open(f"skyward-src/devices/{sys.argv[1]}.toml", "rb"))
+          print("codename", d["device"]["codename"], "| ab", d["device"].get("ab", True),
+                "| display", d["display"]["width"], "x", d["display"]["height"], "@", d["display"]["density"])
+          PY
+
+      - name: Install the toolchain the source names
+        working-directory: skyward-src
+        run: rustup toolchain install
+
+      - name: Cache what cargo builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: skyward-src -> target
+
+      - name: Install the Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r29
+          add-to-path: false
+
+      - name: Point cargo-ndk at that NDK
+        env:
+          NDK: ${{ steps.ndk.outputs.ndk-path }}
+        run: |
+          echo "ANDROID_NDK_HOME=$NDK" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$NDK" >> "$GITHUB_ENV"
+
+      - name: Build cargo-ndk
+        run: cargo install cargo-ndk --version 4.1.2 --locked
+
+      - name: Build the recovery service for the device
+        working-directory: skyward-src
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward
+
+      # It runs as the first program of a second system, before any library is there.
+      - name: Build the second system's first program, static
+        working-directory: skyward-src
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: cargo ndk -t arm64-v8a --platform 30 build --locked --release -p skyward-system-init --target-dir target/system-init
+
+      - name: Build the packer
+        working-directory: skyward-src
+        run: cargo build --locked --release -p skyward-pack
+
+      - name: Read the service's own dependencies
+        run: |
+          readelf -d skyward-src/target/aarch64-linux-android/release/skyward | grep NEEDED || true
+          ls -l skyward-src/target/aarch64-linux-android/release/skyward \
+                skyward-src/target/system-init/aarch64-linux-android/release/system-init \
+                skyward-src/target/release/skyward-pack
+
+      - name: Fetch the base image
+        env:
+          BASE_URL: ${{ inputs.base_url }}
+          BASE_SHA: ${{ inputs.base_sha256 }}
+        run: |
+          mkdir -p base out
+          curl -fL --retry 3 --retry-delay 5 --connect-timeout 30 -o base/boot.img "$BASE_URL"
+          ls -l base/boot.img
+          if [ -n "$BASE_SHA" ]; then
+            echo "$BASE_SHA  base/boot.img" | sha256sum --check
+          fi
+
+      - name: Strip the custom recovery off the base, keeping the stock ramdisk
+        run: |
+          python3 builder/skyward/prepare_base.py base/boot.img base/stock.img
+
+      - name: Pack Skyward onto it
+        id: pack
+        run: |
+          name="skyward-$(date -u +%Y%m%d-%H%M)-$DEVICE"
+          skyward-src/target/release/skyward-pack recovery \
+            --stock base/stock.img \
+            --binary skyward-src/target/aarch64-linux-android/release/skyward \
+            --system-init skyward-src/target/system-init/aarch64-linux-android/release/system-init \
+            --config "skyward-src/devices/$DEVICE.toml" \
+            --font skyward-src/resources/fonts/MiSansVF.ttf \
+            --mono skyward-src/resources/fonts/KirkMono-Regular.ttf \
+            --mono-license skyward-src/resources/fonts/KirkMono-OFL.txt \
+            --out "out/$name.img"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Check what ended up in the ramdisk
+        env:
+          NAME: ${{ steps.pack.outputs.name }}
+        run: |
+          skyward-src/target/release/skyward-pack list "out/$NAME.img" \
+            | grep -E 'system/bin/(recovery|7za|avbctl|resetprop|unzip|zstd)|skyward/|task_profiles|skyward-mtp' || true
+
+      - name: Zip the image
+        working-directory: out
+        env:
+          NAME: ${{ steps.pack.outputs.name }}
+        run: |
+          ls -l "$NAME.img"
+          zip -9 "$NAME.zip" "$NAME.img"
+          sha256sum "$NAME.zip" > "$NAME.sha256"
+
+      - name: Keep the image as an artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.pack.outputs.name }}
+          path: |
+            out/*.zip
+            out/*.sha256
+            build-info.txt
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish a Release
+        if: ${{ inputs.publish }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: skyward-${{ github.run_id }}
+          name: Skyward ${{ inputs.device }} — run ${{ github.run_id }}
+          body: |
+            Skyward recovery for `${{ inputs.device }}`, packed onto the base image given to the run.
+
+            **This board has no recovery partition.** The image is a boot image:
+
+            ```sh
+            # temporary, nothing is written to the phone
+            fastboot boot skyward-*.img
+            # or, to keep it (recovery partition does not exist here)
+            fastboot flash boot skyward-*.img
+            ```
+
+            Keep a backup of your own `boot` image; `fastboot flash boot` of a stock boot
+            restores the previous state. See `skyward/README.md` in the repository.
+          files: |
+            out/*.zip
+            out/*.sha256
