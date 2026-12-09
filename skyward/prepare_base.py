@@ -1,18 +1,10 @@
 #!/usr/bin/env python3
-"""Turn a third-party recovery boot image into a "stock-like" base for skyward-pack.
+"""Prepare a base boot image for skyward-pack.
 
-skyward-pack refuses to build on top of another custom recovery: it bails when the
-ramdisk still carries TWRP's tree (`twres/`, `FFiles`). A TWRP image built for this
-device nevertheless sits on the *stock* recovery ramdisk -- the same init, adbd,
-SELinux policy and libraries -- and only adds files beside it. So strip what TWRP
-added, keep everything the stock recovery had, and the packer will build on it:
-
-  * unpack the boot image (header v3/v4) and the gzip'ed newc ramdisk;
-  * drop TWRP's own tree, keeping `system/bin/recovery` (the packer replaces it);
-  * repack the ramdisk, rewrite the header's ramdisk size, keep the kernel as is;
-  * keep the original AVB footer *and its offsets*, so the packer still reads the
-    rollback index the bootloader holds the partition to;
-  * write an image of exactly the original partition size.
+A TWRP image for this board sits on the stock recovery ramdisk: the same init,
+adbd, sepolicy and libraries, with TWRP's own tree added beside them. skyward-pack
+refuses a ramdisk that still carries that tree (twres/, FFiles), so this strips it,
+keeps the stock ramdisk and the AVB footer, and lets the packer build on it.
 
 Usage: prepare_base.py <base.img> <out.img>
 """
@@ -25,16 +17,9 @@ import sys
 
 PAGE = 4096
 
-# Paths TWRP adds beside the stock recovery ramdisk. Anything matched here is
-dropped; `system/bin/recovery` is deliberately *not* matched (it must stay, the
-packer overwrites it with skyward).
-TWRP_PREFIXES = (
-    "twres/",
-    "customzip/",
-    "sbin/",
-)
-TWRP_EXACT = (
-    # The directories themselves, which the prefixes above do not match.
+# TWRP's own tree. system/bin/recovery is kept: the packer replaces it.
+DROP_PREFIXES = ("twres/", "customzip/", "sbin/")
+DROP_EXACT = {
     "twres",
     "customzip",
     "sbin",
@@ -54,7 +39,7 @@ TWRP_EXACT = (
     "system/bin/bash_twrp-timestamp",
     "system/bin/nano_twrp-timestamp",
     "system/bin/tzdata_twrp-timestamp",
-)
+}
 
 
 def align(n, a=PAGE):
@@ -66,7 +51,7 @@ def parse_header(img):
         raise SystemExit("not an Android boot image: no ANDROID! magic")
     version = struct.unpack_from("<I", img, 40)[0]
     if version < 3:
-        raise SystemExit(f"boot image header v{version}; only v3/v4 is handled")
+        raise SystemExit("boot image header v%d; only v3/v4 is handled" % version)
     kernel_size, ramdisk_size, os_version, header_size = struct.unpack_from("<4I", img, 8)
     cmdline = img[44:44 + 1536].split(b"\0")[0].decode("utf-8", "replace")
     return {
@@ -88,25 +73,25 @@ def decompress_ramdisk(blob):
         raise SystemExit("ramdisk is zstd; this script only handles gzip")
     if blob[:4] == b"\x04\x22\x4d\x18":
         raise SystemExit("ramdisk is lz4; this script only handles gzip")
-    raise SystemExit(f"unknown ramdisk compression: {blob[:8].hex()}")
+    raise SystemExit("unknown ramdisk compression: " + blob[:8].hex())
 
 
 def read_cpio(raw):
-    """Return (name, mode, uid, gid, mtime, data, nlink) for each entry, in order."""
+    """Return (name, mode, uid, gid, mtime, data) for each entry, in archive order."""
     out = []
     i = 0
     while i + 110 <= len(raw):
         if raw[i:i + 6] not in (b"070701", b"070702"):
-            raise SystemExit(f"bad cpio magic at {i}: {raw[i:i + 6]!r}")
+            raise SystemExit("bad cpio magic at %d: %r" % (i, raw[i:i + 6]))
         hdr = raw[i:i + 110]
         f = [int(hdr[6 + j * 8:14 + j * 8], 16) for j in range(13)]
-        mode, uid, gid, nlink, mtime, size, namesize = f[1], f[2], f[3], f[4], f[5], f[6], f[11]
+        mode, uid, gid, mtime, size, namesize = f[1], f[2], f[3], f[5], f[6], f[11]
         name = raw[i + 110:i + 110 + namesize - 1].decode("utf-8", "replace")
         doff = align(i + 110 + namesize, 4)
         data = raw[doff:doff + size]
         if name == "TRAILER!!!":
             break
-        out.append((name, mode, uid, gid, mtime, data, nlink))
+        out.append((name, mode, uid, gid, mtime, data))
         i = align(doff + size, 4)
     return out
 
@@ -114,7 +99,7 @@ def read_cpio(raw):
 def write_cpio(entries):
     buf = io.BytesIO()
     ino = 0
-    for name, mode, uid, gid, mtime, data, _nlink in entries:
+    for name, mode, uid, gid, mtime, data in entries:
         ino += 1
         namez = name.encode() + b"\0"
         fields = [ino, mode, uid, gid, 1, mtime, len(data), 0, 0, 0, 0, len(namez), 0]
@@ -146,7 +131,7 @@ def rollback_index(img, footer):
 
 
 def is_twrp(name):
-    return name in TWRP_EXACT or name.startswith(TWRP_PREFIXES)
+    return name in DROP_EXACT or name.startswith(DROP_PREFIXES)
 
 
 def main():
@@ -158,32 +143,29 @@ def main():
     img = open(args.base, "rb").read()
     h = parse_header(img)
     footer = avb_footer(img)
-    print(f"base        {args.base}  {len(img)} bytes (partition)")
-    print(f"header      v{h['version']}  kernel {h['kernel_size']}  ramdisk {h['ramdisk_size']}  os_version {h['os_version']:#x}")
-    print(f"cmdline     {h['cmdline']!r}")
-    print(f"avb footer  vbmeta at {footer['vbmeta_off']} ({footer['vbmeta_size']} bytes), rollback index {rollback_index(img, footer)}")
+    print("base        %s  %d bytes (partition)" % (args.base, len(img)))
+    print("header      v%d  kernel %d  ramdisk %d  os_version %#x" % (h["version"], h["kernel_size"], h["ramdisk_size"], h["os_version"]))
+    print("cmdline     %r" % h["cmdline"])
+    print("avb footer  vbmeta at %d (%d bytes), rollback index %s" % (footer["vbmeta_off"], footer["vbmeta_size"], rollback_index(img, footer)))
 
     rd_raw = decompress_ramdisk(img[h["ramdisk_off"]:h["ramdisk_off"] + h["ramdisk_size"]])
     entries = read_cpio(rd_raw)
-    print(f"ramdisk     {len(entries)} entries, {len(rd_raw)} bytes unpacked")
+    print("ramdisk     %d entries, %d bytes unpacked" % (len(entries), len(rd_raw)))
 
-    kept, dropped = [], []
-    for e in entries:
-        (dropped if is_twrp(e[0]) else kept).append(e)
-    kept_bytes = sum(len(e[5]) for e in kept)
-    dropped_bytes = sum(len(e[5]) for e in dropped)
-    print(f"stripped    {len(dropped)} entries / {dropped_bytes} bytes of custom-recovery tree")
-    print(f"kept        {len(kept)} entries / {kept_bytes} bytes")
+    kept = [e for e in entries if not is_twrp(e[0])]
+    dropped = [e for e in entries if is_twrp(e[0])]
+    print("stripped    %d entries / %d bytes of custom-recovery tree" % (len(dropped), sum(len(e[5]) for e in dropped)))
+    print("kept        %d entries / %d bytes" % (len(kept), sum(len(e[5]) for e in kept)))
 
     names = {e[0] for e in kept}
     for required in ("system/bin/recovery", "prop.default"):
         if required not in names:
-            raise SystemExit(f"{required} is missing from the ramdisk; this is not a recovery ramdisk")
+            raise SystemExit("%s is missing from the ramdisk; this is not a recovery ramdisk" % required)
     if any(n == "FFiles" or n.startswith("twres") for n in names):
         raise SystemExit("TWRP tree survived the strip")
 
     new_rd = gzip.compress(write_cpio(kept), 9, mtime=0)
-    print(f"repacked    ramdisk {len(new_rd)} bytes")
+    print("repacked    ramdisk %d bytes" % len(new_rd))
 
     kernel = img[h["kernel_off"]:h["kernel_off"] + h["kernel_size"]]
     header = bytearray(img[:PAGE])
@@ -192,9 +174,7 @@ def main():
     body = bytes(header) + kernel + b"\0" * ((-len(kernel)) % PAGE) + new_rd
     body += b"\0" * ((-len(body)) % PAGE)
     if len(body) > footer["vbmeta_off"]:
-        raise SystemExit(
-            f"the rebuilt image ends at {len(body)}, past the original vbmeta at {footer['vbmeta_off']}"
-        )
+        raise SystemExit("the rebuilt image ends at %d, past the original vbmeta at %d" % (len(body), footer["vbmeta_off"]))
 
     out = bytearray(len(img))
     out[0:len(body)] = body
@@ -202,7 +182,7 @@ def main():
     with open(args.out, "wb") as fh:
         fh.write(out)
 
-    print(f"wrote       {args.out}  {len(out)} bytes; kernel kept, tail kept from {footer['vbmeta_off']}")
+    print("wrote       %s  %d bytes; kernel kept, tail kept from %d" % (args.out, len(out), footer["vbmeta_off"]))
 
 
 if __name__ == "__main__":
