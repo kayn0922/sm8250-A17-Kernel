@@ -46,6 +46,22 @@ DROP_EXACT = {
     "system/bin/tzdata_twrp-timestamp",
 }
 
+# The commands skyward-pack answers itself: it points each of these at its own
+# recovery binary (Ramdisk::link), which rewrites a symlink but refuses a real
+# file. A stock recovery has no 7za/zstd/avbctl/resetprop at all, and its unzip
+# is a symlink to ziptool, so nothing conflicts. TWRP ships avbctl and magisk's
+# resetprop as real binaries, and those would stop the packer.
+SKYWARD_COMMANDS = {
+    "system/bin/7za",
+    "system/bin/avbctl",
+    "system/bin/resetprop",
+    "system/bin/unzip",
+    "system/bin/zstd",
+}
+
+S_IFMT = 0o170000
+S_IFLNK = 0o120000
+
 
 def align(n, a=PAGE):
     return (n + a - 1) // a * a
@@ -142,7 +158,10 @@ def rollback_index(img, footer):
     return struct.unpack_from(">Q", img, off + 112)[0]
 
 
-def is_twrp(name):
+def is_twrp(name, mode):
+    if name in SKYWARD_COMMANDS and mode & S_IFMT != S_IFLNK:
+        # A real file where the packer must place a link of its own.
+        return True
     return name in DROP_EXACT or name.startswith(DROP_PREFIXES)
 
 
@@ -164,8 +183,8 @@ def main():
     entries = read_cpio(rd_raw)
     print("ramdisk     %d entries, %d bytes unpacked" % (len(entries), len(rd_raw)))
 
-    kept = [e for e in entries if not is_twrp(e[0])]
-    dropped = [e for e in entries if is_twrp(e[0])]
+    kept = [e for e in entries if not is_twrp(e[0], e[1])]
+    dropped = [e for e in entries if is_twrp(e[0], e[1])]
     print("stripped    %d entries / %d bytes of custom-recovery tree" % (len(dropped), sum(len(e[5]) for e in dropped)))
     print("kept        %d entries / %d bytes" % (len(kept), sum(len(e[5]) for e in kept)))
 
@@ -175,6 +194,10 @@ def main():
             raise SystemExit("%s is missing from the ramdisk; this is not a recovery ramdisk" % required)
     if any(n == "FFiles" or n.startswith("twres") for n in names):
         raise SystemExit("TWRP tree survived the strip")
+    # The packer links each of these to its own binary, and bails on a real file.
+    for name, mode, _uid, _gid, _mtime, _data in kept:
+        if name in SKYWARD_COMMANDS and mode & S_IFMT != S_IFLNK:
+            raise SystemExit("%s is still a real file; the packer cannot link it" % name)
 
     new_rd = lz4(LZ4_ARGS, write_cpio(kept))
     if new_rd[:4] != LZ4_LEGACY:
