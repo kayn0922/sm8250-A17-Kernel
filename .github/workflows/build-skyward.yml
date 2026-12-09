@@ -129,6 +129,13 @@ jobs:
         working-directory: skyward-src
         run: cargo build --locked --release -p skyward-pack
 
+      # skyward-pack writes the ramdisk with the reference lz4 tool, whose legacy
+      # framing is the only one the kernel's initramfs unpacker reads.
+      - name: Install lz4
+        run: |
+          lz4 --version || (sudo apt-get update && sudo apt-get install -y lz4)
+          lz4 --version
+
       - name: Read the service's own dependencies
         run: |
           readelf -d skyward-src/target/aarch64-linux-android/release/skyward | grep NEEDED || true
