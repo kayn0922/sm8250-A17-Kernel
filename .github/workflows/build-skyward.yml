@@ -1,0 +1,17 @@
+name: Build Skyward Recovery
+on:
+  workflow_dispatch:
+    inputs:
+      device:
+        description: probe
+        required: true
+        default: 'enuma'
+        type: choice
+        options: [enuma, elish]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo probe
