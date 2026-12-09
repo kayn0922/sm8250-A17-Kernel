@@ -18,11 +18,11 @@ jobs:
         with:
           ref: nova-export-20261209
 
-      - name: Download built kernel artifact from run 48106062505
+      - name: Download built kernel artifact from run 48217143066
         uses: actions/download-artifact@v4
         with:
-          name: enuma-nova-miui-rebindfix2
-          run-id: 48106062505
+          name: enuma-nova-builtin-miui
+          run-id: 48217143066
           github-token: ${{ github.token }}
           path: downloaded
 
@@ -30,11 +30,15 @@ jobs:
         run: |
           set -e
           ls -lh downloaded
+          rm -f dist/Kernel_*.zip dist/SHA256SUMS
           mkdir -p dist
           cp downloaded/Kernel_*.zip dist/
-          sha256sum dist/* > dist/SHA256SUMS
+          cp downloaded/kernel.config dist/ 2>/dev/null || true
+          cp downloaded/kernel-source.commit dist/ 2>/dev/null || true
+          echo '48217143066' > dist/SOURCE_RUN_ID
+          sha256sum dist/Kernel_*.zip > dist/SHA256SUMS
           git config user.name 'artifact-export'
           git config user.email 'artifact-export@users.noreply.github.com'
           git add -f dist
-          git commit -m 'Export Nova kernel zip for local flash' || echo 'nothing to commit'
+          git commit -m 'Export builtin-new Nova kernel zip (run 48217143066) for local flash' || echo 'nothing to commit'
           git push origin HEAD:nova-export-20261209
