@@ -69,6 +69,17 @@ jobs:
           path: skyward-src
           submodules: false
 
+      # This board's panel names its normal maximum in a way upstream does not
+      # know yet and then refuses to run; see skyward/patches/. The ref is
+      # pinned, so a patch always lands on the same lines.
+      - name: Apply the patches this device needs
+        run: |
+          for p in builder/skyward/patches/*.patch; do
+            echo "== $p"
+            git -C skyward-src apply --verbose "$p"
+          done
+          git -C skyward-src diff --stat
+
       - name: Record what is being built
         run: |
           echo "skyward $(git -C skyward-src rev-parse HEAD)" | tee build-info.txt

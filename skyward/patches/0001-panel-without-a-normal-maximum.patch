@@ -1,0 +1,23 @@
+diff --git a/crates/skyward/src/ui.rs b/crates/skyward/src/ui.rs
+index 06374c8..e0069a8 100644
+--- a/crates/skyward/src/ui.rs
++++ b/crates/skyward/src/ui.rs
+@@ -169,10 +169,14 @@ fn normal_max(max: u32) -> Result<u32> {
+         let cell: [u8; 4] = bytes.as_slice().try_into().map_err(|_| anyhow!("{} is not one cell", path.display()))?;
+         Ok(u32::from_be_bytes(cell))
+     };
+-    let (normal, full) = NORMAL_MAX
+-        .iter()
+-        .find(|(normal, _)| node.join(normal).exists())
+-        .with_context(|| format!("panel {name} gives its normal maximum as none of {NORMAL_MAX:?}"))?;
++    // Not every panel names its normal maximum among the three above: the Pad 5
++    // Pro's (k81) gives only `mi,mdss-dsi-panel-max-brightness-clone`, on a
++    // finer scale than the backlight's and with no second value to compare it
++    // against. Such a panel keeps no high brightness mode above the slider's
++    // top, so the whole backlight range is its normal maximum.
++    let Some(&(normal, full)) = NORMAL_MAX.iter().find(|(normal, _)| node.join(normal).exists()) else {
++        return Ok(max);
++    };
+     let (normal, full) = (cell(normal)?, cell(full)?);
+     ensure!(normal > 0 && normal <= full, "panel {name}: normal maximum {normal} out of {full}");
+     Ok((f64::from(max) * f64::from(normal) / f64::from(full)).round() as u32)
