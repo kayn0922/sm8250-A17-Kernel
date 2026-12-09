@@ -166,9 +166,9 @@ Skyward 的配置是数据，不改代码；第一次就全对的可能性不高
 | WLAN 页不可用、Skyward 无法在线更新 | 补 `[wlan]`：`qca_cld3_wlan` 模块 + `/sys/kernel/cnss/fs_ready` + `WCNSS_qcom_cfg.ini` 路径 | 未配置 |
 | 震动没有 | 补 `[haptics]`（`/sys/class/qcom-haptics/lra_frequency_hz`） | 未配置 |
 | `the data partition stays closed: the phone's own table says nothing about /data` | Skyward 只读 `/vendor/etc/fstab.qcom`、`/odm/etc/fstab.qcom`；本板的表只在 `/first_stage_ramdisk/fstab.qcom`（来自 `vendor_boot` 的 ramdisk，`fastboot boot` 时也在） | **已修**：`skyward-block` 的 `FILES` 增加第三个路径，见 `patches/0002` |
-| `partitions not mounted: mount …/metadata on /metadata as erofs: No such file or directory` | `/metadata` 目录不存在，`mount` 返回 `ENOENT`；`mount_ro` 只在 `EINVAL/ENODEV` 时才换下一个文件系统，`ENOENT` 直接终止 | **已修**：ramdisk 里补顶层 `/metadata` 目录 |
-| `file transfer did not start: open /dev/usb-ffs/mtp/ep0` | `init.recovery.usb.rc` 挂 functionfs 前没建 `ffs.mtp`，挂载失败；且 `mtp,adb` 链的是内核 `mtp.gs0` | **已修**：见第 1 节；另加 `patches/0003`，让 `sys.usb.ffs.mtp.ready` 在 `none → mtp,adb` 切换后重新置 1 |
-| 解密 data 失败 | 本 ramdisk 带 keymaster 4.0/4.1 HIDL 与 `qseecomd`，若失败先看 `adb shell dmesg` 与 Skyward 自己报的原因 | 之前的 `keymaster@4.0 未注册` 是 `/metadata` 挂不上、super 全未挂载导致的连锁反应；补目录后 keymaster 才会由 Skyward 从 `/vendor` 拉起，待真机复验 |
+| `partitions not mounted: mount …/metadata on /metadata as erofs: No such file or directory` | `/metadata` 目录不存在，`mount` 返回 `ENOENT`；`mount_ro` 只在 `EINVAL/ENODEV` 时才换下一个文件系统，`ENOENT` 直接终止 | **已修并实测通过**：ramdisk 里补顶层 `/metadata` 目录后，`/dev/block/by-name/metadata` 以 `ext4 ro` 挂上，super 随之映射，`system/system_ext/vendor/odm/product/mi_ext` 全部挂载 |
+| `file transfer did not start: open /dev/usb-ffs/mtp/ep0` | `init.recovery.usb.rc` 挂 functionfs 前没建 `ffs.mtp`，挂载失败；且 `mtp,adb` 链的是内核 `mtp.gs0` | **已修并实测通过**：`sys.usb.state=mtp,adb`，`/dev/usb-ffs/mtp/ep0` 存在，`dmesg` 里 `mtp: the computer configured the function`、`mtp: the computer opened a session` |
+| `the data partition stays closed: look up android.hardware.security.keymint.IKeyMintDevice/default` | 本机 `/vendor` 只带 keymaster 4.0/4.1 **HIDL**（`/vendor/etc/vintf/manifest.xml` 只声明 `android.hardware.keymaster`），没有 keymint **AIDL** 服务；Skyward 0.5.2 只会打开 `android.hardware.security.keymint.IKeyMintDevice/default` | **未解**：keymaster 4.1 已随 `/vendor` 正常拉起，但 AIDL 键服务不存在，取键仍失败（`-2147483647`）。属上游能力缺口，见第 6 节 |
 
 排错入口：Skyward 把失败原因显示在屏幕上，并且 `adb` 是 **root shell**（无需授权，注意安全）。
 被 Skyward 改写过进程名的 `recovery` 进程可用 `readlink /proc/*/exe | grep recovery` 找到。
@@ -181,11 +181,17 @@ Skyward 的配置是数据，不改代码；第一次就全对的可能性不高
   固件（TWRP-1 的 stock ramdisk、`/vendor` 布局、A/B、1600×2560 面板）推出来的第一版。
 - 底座取自 **TWRP 镜像**，它本身建立在 Android 12.1（SDK 32）的 recovery 之上，而系统是 A17 移植包。
   recovery 只用得到 ramdisk 里的 init/adbd/库，通常无碍；若出现 keystore/解密类问题，优先怀疑这层版本差。
+- **`/data` 解不开是能力缺口，不是配置问题**：本板 `/vendor` 是 2024-05 的旧 blobs，键服务只有
+  keymaster 4.0/4.1（HIDL，`hwservicemanager` 里可见），没有 `android.hardware.security.keymint` 的
+  AIDL 实现；上游 Skyward 0.5.2 的 `skyward-crypto::keymint` 只按 AIDL 服务名去 `servicemanager` 找，
+  找不到就直接报 `look up …/default` 失败。要让 `/data` 可用，得给 Skyward 补一条 keymaster 4.x
+  的 HIDL 通道（`/dev/hwbinder` + `hwservicemanager` + HIDL 报文），工作量远大于现有几个补丁。
 - `skyward-pack` 会在镜像末尾写一个**未签名**的 AVB footer（描述符里分区名是 `recovery`，而这里刷的是 `boot`）。
   解锁状态下 bootloader 不校验摘要；**别在锁回去的设备上用**。
 - 产物是 128 MiB（底座铺满 128 MiB），zip 后约 64 MiB。**本板 boot 分区实测是 192 MiB**（`partition-size:boot`
   = `0xC000000`），所以 `fastboot boot` 与 `fastboot flash boot` 都能用，但镜像只覆盖前 128 MiB。
-- 真机验证到 2026-12-09：`fastboot boot` 可进 Skyward 界面、触摸可用；`/data` 仍处未挂载（见第 5 节待办）。
+- 真机验证到 2026-12-09（build `skyward-20261209-0648-enuma`，`fastboot boot`，未写任何分区）：
+  界面点亮、触摸可用、`/metadata` 与 super 各分区挂载正常、MTP 与电脑成功建会话；`/data` 仍关闭（见上一条）。
 
 ---
 
