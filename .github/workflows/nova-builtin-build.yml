@@ -1,0 +1,174 @@
+name: Isolated SukiSU Nova (builtin-new) kernel build
+
+on:
+  push:
+    branches:
+      - nova-builtin-build-20261209
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  build:
+    name: enuma / nova-builtin-new / miui
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout builder branch
+        uses: actions/checkout@v4
+        with:
+          path: builder
+
+      - name: Checkout pinned kernel source
+        uses: actions/checkout@v4
+        with:
+          repository: ymdzq/kernel_xiaomi_sm8250_mod
+          ref: 02eeb5a70ffefedfcca91c0621ca795019f8d840
+          fetch-depth: 1
+          path: kernel
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential git curl wget bison flex zip bc cpio \
+            libssl-dev ccache python-is-python3 gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi
+
+      - name: Setup ZyC-Clang 22
+        run: |
+          mkdir -p "$HOME/ZyC-clang" && cd "$HOME/ZyC-clang"
+          wget -q https://github.com/ZyCromerZ/Clang/releases/download/22.0.0git-20250924-release/Clang-22.0.0git-20250924.tar.gz
+          tar -zxf Clang-22.0.0git-20250924.tar.gz
+          "$HOME/ZyC-clang/bin/clang" --version | head -2
+
+      - name: Verify pinned Nova builtin-new integration
+        run: |
+          grep -F '5a3ec4145059ed2c4f22c70a16a28a616e104c33' builder/scripts/nova_root_patch.py
+          grep -F 'KSU_LSM_SECURITY_HOOKS' builder/scripts/nova_root_patch.py
+          if grep -qF 'nova_419_compat.py' builder/scripts/nova_root_patch.py; then
+            echo "[nova][FATAL] stale 4.19 patch hook still present"; exit 1
+          fi
+          echo "[nova] builtin-new integration verified (no 4.19 backport scripts)"
+
+      - name: Apply kernel and Nova patches
+        env:
+          USG_ROOT_NOVA: '1'
+          USG_REBINDFIX: '1'
+          USG_SKIPFWUPD: '1'
+        run: |
+          set -o pipefail
+          bash builder/scripts/apply_patches.sh kernel enuma none 2>&1 | tee -a build.log
+
+      - name: Build enuma MIUI kernel with Nova builtin-new
+        id: build
+        working-directory: kernel
+        run: |
+          set -o pipefail
+          chmod +x build.sh
+          bash build.sh enuma nova miui 2>&1 | tee -a ../build.log
+
+      - name: Upload raw kernel zip fallback
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: enuma-nova-builtin-raw-kernel-zip
+          path: |
+            kernel/**/Kernel_*.zip
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Prepare private workflow artifact
+        if: success()
+        run: |
+          set -o pipefail
+          mkdir -p artifacts
+          mapfile -t zips < <(find kernel -type f -name 'Kernel_*.zip' -print)
+          if [ "${#zips[@]}" -eq 0 ]; then echo 'No kernel zip produced'; exit 1; fi
+          cp "${zips[@]}" artifacts/
+          mapfile -t configs < <(find kernel -type f -path '*/out/.config' -print)
+          if [ "${#configs[@]}" -eq 0 ]; then mapfile -t configs < <(find kernel -type f -name '.config' -print); fi
+          if [ "${#configs[@]}" -eq 0 ]; then echo 'No kernel .config produced'; exit 1; fi
+          cp "${configs[0]}" artifacts/kernel.config
+          git -C kernel rev-parse HEAD > artifacts/kernel-source.commit
+          git -C builder rev-parse HEAD > artifacts/builder.commit
+          sha256sum artifacts/* > artifacts/SHA256SUMS
+          ls -lh artifacts
+
+      - name: Upload build artifact (no GitHub Release)
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: enuma-nova-builtin-miui
+          path: artifacts/*
+          retention-days: 7
+
+      - name: Upload complete build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: enuma-nova-builtin-build-log
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Publish sanitized failure diagnosis
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GH_HEAD_SHA: ${{ github.sha }}
+          GH_EVENT_NAME: ${{ github.event_name }}
+          GH_REF_NAME: ${{ github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          import urllib.request
+
+          log = Path('build.log')
+          lines = log.read_text(errors='replace').splitlines() if log.exists() else []
+          keys = re.compile(r'error:|fatal error:|undefined reference|No such file or directory|anchor count|\[FATAL\]|Error [0-9]+|error:.*', re.I)
+          selected = set()
+          matches = [i for i, line in enumerate(lines) if keys.search(line)]
+          for i in matches[:12]:
+              selected.update(range(max(0, i - 2), min(len(lines), i + 3)))
+          if selected:
+              excerpt = '\n'.join(f'{i + 1}: {lines[i]}' for i in sorted(selected))
+          elif lines:
+              rows = list(range(max(0, len(lines) - 200), len(lines)))
+              excerpt = '\n'.join(f'{i + 1}: {lines[i]}' for i in rows)
+          else:
+              excerpt = 'No build.log diagnostic captured. Check the failed step details in the Actions run.'
+          excerpt = re.sub(r'(?i)(token|password|secret|authorization)(\s*[:=]\s*|\s+)([^\s,;]+)', r'\1\2[REDACTED]', excerpt)
+          excerpt = re.sub(r'gh[pousr]_[A-Za-z0-9_]{20,}', '[REDACTED_GITHUB_TOKEN]', excerpt)
+          excerpt = re.sub(r'(?i)bearer\s+[A-Za-z0-9._~-]+', 'Bearer [REDACTED]', excerpt)
+          excerpt = excerpt[-12000:]
+          title = f"Nova builtin-new build failure diagnostics — run {os.environ['GH_RUN_ID']}"
+          body = (
+              'Automated, sanitized diagnostic for the isolated enuma / SukiSU Nova builtin-new / MIUI workflow.\n\n'
+              f"- Run: {os.environ['GH_RUN_URL']}\n"
+              f"- Commit: `{os.environ['GH_HEAD_SHA']}`\n"
+              f"- Ref: `{os.environ['GH_REF_NAME']}`\n"
+              f"- Trigger: `{os.environ['GH_EVENT_NAME']}`\n\n"
+              'Only selected error lines and nearby context are included; the full build log remains in the Actions artifact.\n\n'
+              '```text\n' + excerpt + '\n```\n'
+          )
+          payload = json.dumps({'title': title, 'body': body}).encode()
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{os.environ['GH_REPOSITORY']}/issues",
+              data=payload,
+              headers={
+                  'Authorization': f"Bearer {os.environ['GH_TOKEN']}",
+                  'Accept': 'application/vnd.github+json',
+                  'X-GitHub-Api-Version': '2022-11-28',
+                  'Content-Type': 'application/json',
+              },
+              method='POST',
+          )
+          with urllib.request.urlopen(req, timeout=30) as response:
+              result = json.load(response)
+          print(f"Published sanitized diagnosis issue: {result['html_url']}")
+          PY
