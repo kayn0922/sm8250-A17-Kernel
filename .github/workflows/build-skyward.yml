@@ -74,7 +74,7 @@ jobs:
       # pinned, so a patch always lands on the same lines.
       - name: Apply the patches this device needs
         run: |
-          for p in builder/skyward/patches/*.patch; do
+          for p in "$GITHUB_WORKSPACE"/builder/skyward/patches/*.patch; do
             echo "== $p"
             git -C skyward-src apply --verbose "$p"
           done
