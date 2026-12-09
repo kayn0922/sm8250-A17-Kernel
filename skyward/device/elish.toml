@@ -1,0 +1,71 @@
+## Skyward device configuration for the Xiaomi Pad 5 Pro WiFi (elish).
+##
+## Same board and panel as enuma; only the codename the phone reports differs.
+
+[device]
+codename = "elish"
+brand = "Xiaomi"
+model = "Xiaomi Pad 5 Pro"
+# Android 11 shipped A/B on this board, with the recovery ramdisk inside `boot`.
+ab = true
+soc = { hans = "骁龙™ 870 移动平台", hant = "Snapdragon® 870 行動平台", en = "Snapdragon® 870 Mobile Platform" }
+# HyperOS reports its own build id here; the stock updater reads the same property.
+os_version_prop = "ro.mi.os.version.incremental"
+
+[display]
+# The panel's native mode. Skyward draws in portrait at this resolution; density is
+# what the UI scales by, 320 being what HyperOS uses on this panel.
+width = 1600
+height = 2560
+density = 320
+diagonal = 11.0
+# Xiaomi rounds this panel's corners; a page sliding in follows the same radius.
+corner_radius = 120
+
+[modules]
+# Kernel modules of this board live on `vendor`; `vendor_boot` carries the ramdisk
+# that also holds the recovery. Nothing is loaded here: the touchscreen driver is
+# built into the kernel this image boots (there is no module for it in the ramdisk).
+sources = ["vendor_boot", "vendor", "vendor_dlkm"]
+load = []
+
+[partitions]
+# `persist` is where the WLAN MAC address and the secure world's own files live, and
+# what the phone's table mounts at /mnt/vendor/persist. A recovery leaves it unmounted.
+mounted = ["persist"]
+
+[firmware]
+# The WLAN firmware and the secure world's apps sit on `modem`, which the phone mounts
+# at /vendor/firmware_mnt and its own recovery leaves out of the drivers' reach.
+partition = "modem"
+
+[backup]
+# Baseband settings with the IMEI, and the sensors' calibration.
+efs = ["modemst1", "modemst2", "fsg", "fsc", "persist"]
+# What of /data the secure world keeps in step with itself: an older copy written
+# back would not open.
+data_skipped = [
+    "vendor/tzstorage",
+    "vendor/qtee",
+    "vendor/goodix",
+    "vendor/fingerprint",
+    "vendor/fpdata",
+    "vendor/misc/mi_fp",
+]
+
+[wipe]
+# Where the system, the modem and WLAN keep logs and crash dumps in /data.
+logs = [
+    "/data/miuilog",
+    "/data/vendor/diag",
+    "/data/vendor/log",
+    "/data/vendor/ramdump",
+    "/data/vendor/ramdump_ssr",
+    "/data/vendor/ssrdump",
+    "/data/vendor/tombstones",
+    "/data/vendor/wlan_logs",
+]
+
+[update]
+# The server the stock updater of the Chinese system asks about the newest system.
+server = "https://update.miui.com/updates/miotaV3.php"
