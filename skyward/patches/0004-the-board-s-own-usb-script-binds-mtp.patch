@@ -1,0 +1,37 @@
+diff --git a/crates/skyward-pack/src/mtp.rc b/crates/skyward-pack/src/mtp.rc
+index 302cfed..0032526 100644
+--- a/crates/skyward-pack/src/mtp.rc
++++ b/crates/skyward-pack/src/mtp.rc
+@@ -1,22 +1,10 @@
+-# File transfer: an MTP function beside adb. Skyward serves the function
+-# itself; once it has written the descriptors it sets sys.usb.ffs.mtp.ready,
+-# and with adbd ready too, init binds the two together.
+-on fs && property:sys.usb.configfs=1
+-    mkdir /config/usb_gadget/g1/functions/ffs.mtp
+-    mkdir /dev/usb-ffs/mtp 0770 root root
+-    mount functionfs mtp /dev/usb-ffs/mtp rmode=0770,fmode=0660,uid=0,gid=0
+-
+-on property:sys.usb.config=mtp,adb && property:sys.usb.config_disable=0
+-    start adbd
+-
+-on property:sys.usb.config=mtp,adb && property:sys.usb.ffs.ready=1 && property:sys.usb.ffs.mtp.ready=1 && property:sys.usb.configfs=1
+-    write /config/usb_gadget/g1/idProduct 0x4EE2
+-    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "mtp_adb"
+-    symlink /config/usb_gadget/g1/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1
+-    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f2
+-    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+-    setprop sys.usb.state ${sys.usb.config}
+-
+-# The stock rules take the first function off; this takes the second.
+-on property:sys.usb.config=none && property:sys.usb.configfs=1
+-    rm /config/usb_gadget/g1/configs/b.1/f2
++# File transfer over USB. The recovery serves MTP itself, on functionfs: it
++# writes the function's descriptors and sets sys.usb.ffs.mtp.ready.
++#
++# On this board the ramdisk's own init.recovery.usb.rc does the rest: it
++# makes the function's directory before mounting functionfs for MTP at `fs`
++# (functionfs refuses a name the gadget does not carry, which is why the
++# stock script's mount failed and the recovery found no ep0), and it links
++# ffs.mtp beside ffs.adb as the port takes "mtp,adb". A rule here would only
++# race that one for the same config, so none is kept. prepare_base.py adds
++# the directory and points that script's link at ffs.mtp.

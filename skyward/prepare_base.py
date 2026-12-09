@@ -8,6 +8,12 @@ a ramdisk in LZ4 legacy framing, which a TWRP ramdisk is not (gzip). So this str
 the tree, re-packs the ramdisk as LZ4 legacy, keeps the kernel and the AVB footer,
 and hands the packer something it will build on.
 
+Two things the stock recovery ramdisk leaves to the phone are put in place here,
+both of which cost the recovery more than themselves when missing: the folder
+/metadata is mounted before anything else is made, so without it super and all the
+partitions behind it stay unmounted; and the USB script's MTP function has to exist
+before functionfs is mounted for it, or file transfer has no endpoint at all.
+
 Usage: prepare_base.py <base.img> <out.img>
 """
 
@@ -61,6 +67,35 @@ SKYWARD_COMMANDS = {
 
 S_IFMT = 0o170000
 S_IFLNK = 0o120000
+
+# Folders the recovery has to find at the top of its tree, with the mode the
+# phone's own ramdisk gives them. Skyward mounts /metadata read-only before it
+# makes anything, and a base that has no such folder makes that mount fail --
+# which keeps every partition behind it unmounted too: super, vendor, the
+# programs the phone's key service runs from, and so /data.
+REQUIRED_DIRS = [("metadata", 0o40755)]
+
+# The ramdisk's own USB script. It mounts functionfs for MTP at `fs` before
+# the gadget carries an MTP function, and functionfs refuses a name the gadget
+# does not have: the mount failed, and skyward found no ep0 to serve file
+# transfer on. Its "mtp,adb" rule also links the kernel's old MTP function,
+# mtp.gs0, which serves nothing here; skyward serves MTP itself, over
+# functionfs, and the port binds that function once its descriptors are
+# written (sys.usb.ffs.mtp.ready).
+USB_RC = "init.recovery.usb.rc"
+USB_RC_EDITS = [
+    (
+        "    mkdir /config/usb_gadget/g1/functions/ffs.fastboot\n",
+        "    mkdir /config/usb_gadget/g1/functions/ffs.fastboot\n"
+        "    mkdir /config/usb_gadget/g1/functions/ffs.mtp\n",
+    ),
+    (
+        "    symlink /config/usb_gadget/g1/functions/mtp.gs0 /config/usb_gadget/g1/configs/b.1/f1\n"
+        "    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f2\n",
+        "    symlink /config/usb_gadget/g1/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1\n"
+        "    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/f2\n",
+    ),
+]
 
 
 def align(n, a=PAGE):
@@ -158,6 +193,36 @@ def rollback_index(img, footer):
     return struct.unpack_from(">Q", img, off + 112)[0]
 
 
+def add_required_dirs(entries):
+    """Give the archive the top-level folders the base does not carry."""
+    names = {e[0] for e in entries}
+    out = list(entries)
+    for name, mode in REQUIRED_DIRS:
+        if name in names:
+            continue
+        out.append((name, mode, 0, 0, 0, b""))
+        print("added       %s, which the base does not carry" % name)
+    return out
+
+
+def patch_usb_rc(entries):
+    """Point the board's own USB script at the function skyward serves."""
+    for i, (name, mode, uid, gid, mtime, data) in enumerate(entries):
+        if name != USB_RC:
+            continue
+        text = data.decode("utf-8")
+        for old, new in USB_RC_EDITS:
+            if new in text:
+                continue
+            if old not in text:
+                raise SystemExit("%s does not read as this board's USB script: %r is missing" % (name, old.strip()))
+            text = text.replace(old, new, 1)
+        entries[i] = (name, mode, uid, gid, mtime, text.encode("utf-8"))
+        print("patched     %s: the MTP function made before its mount, and linked" % name)
+        return entries
+    raise SystemExit("%s is not in the ramdisk" % USB_RC)
+
+
 def is_twrp(name, mode):
     if name in SKYWARD_COMMANDS and mode & S_IFMT != S_IFLNK:
         # A real file where the packer must place a link of its own.
@@ -186,12 +251,16 @@ def main():
     kept = [e for e in entries if not is_twrp(e[0], e[1])]
     dropped = [e for e in entries if is_twrp(e[0], e[1])]
     print("stripped    %d entries / %d bytes of custom-recovery tree" % (len(dropped), sum(len(e[5]) for e in dropped)))
+    kept = patch_usb_rc(add_required_dirs(kept))
     print("kept        %d entries / %d bytes" % (len(kept), sum(len(e[5]) for e in kept)))
 
     names = {e[0] for e in kept}
-    for required in ("system/bin/recovery", "prop.default"):
+    for required in ("system/bin/recovery", "prop.default", *(n for n, _ in REQUIRED_DIRS)):
         if required not in names:
             raise SystemExit("%s is missing from the ramdisk; this is not a recovery ramdisk" % required)
+    usb = next((e[5] for e in kept if e[0] == USB_RC), b"").decode("utf-8", "replace")
+    if "/functions/ffs.mtp /config/usb_gadget/g1/configs/b.1/f1" not in usb:
+        raise SystemExit("the USB script still binds the kernel's own MTP function")
     if any(n == "FFiles" or n.startswith("twres") for n in names):
         raise SystemExit("TWRP tree survived the strip")
     # The packer links each of these to its own binary, and bails on a real file.

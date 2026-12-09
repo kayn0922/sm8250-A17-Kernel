@@ -36,6 +36,29 @@ skyward-<date>-<device>.img   ← boot 镜像，128 MiB，带 AVB footer
 `resetprop`（10 KB）作为真文件放了进来——第一次 CI 就停在这里。脚本现在把这五个路径上的实体文件一并剥掉，
 软链原样留给 packer 改写。
 
+`prepare_base.py` 还补两样原厂 recovery ramdisk 没给、缺了代价远大于本身的东西：
+
+| 补的东西 | 为什么 |
+|---|---|
+| 顶层目录 `/metadata` | Skyward 最先只读挂载 `/metadata` 存自己的设置，**挂载前不建目录**；本底座没有这个目录，`mount` 直接 `ENOENT`，于是 `mount_partitions` 整条链断掉——super 不映射、`/vendor` 不挂、keymaster 起不来、`/data` 当然也就打不开 |
+| `init.recovery.usb.rc` 的两行 | 见下 |
+
+`init.recovery.usb.rc` 是这块板 recovery 自己的 USB 脚本（不是 AOSP 的 `init.usb.rc`）。它有两个毛病：
+
+1. 在 `on fs` 里 `mount functionfs mtp` 之前**没有** `mkdir .../functions/ffs.mtp`。functionfs 只肯挂
+   一个 gadget 里已有同名 function 的实例，所以这次挂载失败（`No such file or directory`），
+   `/dev/usb-ffs/mtp` 一直是空目录，Skyward 的 `Port::open` 自然打不开 `ep0`。
+2. `sys.usb.config=mtp,adb` 的规则把内核里的老 MTP function `mtp.gs0` 链进配置（f1），而 Skyward 的
+   MTP 是自己在 functionfs 上实现的，必须链 `ffs.mtp`。
+
+脚本因此插入 `mkdir ffs.mtp`、把 `mtp,adb` 的 f1 从 `mtp.gs0` 改成 `ffs.mtp`，`mtp.gs0` 仍保留在
+`on fs` 里（本板其它配置可能用到，不链就没有副作用）。
+
+`skyward-pack` 自己带的 `system/etc/init/skyward-mtp.rc` 在这块板上是**死代码**：它的触发条件是
+`on fs && property:sys.usb.configfs=1`，而 `fs` 触发时 `sys.usb.configfs` 还是 0（脚本在 `on fs`
+末尾才置 1），永远不满足；它的 `mtp,adb` 规则又会和本板脚本抢同一个配置。补丁 `0004` 把它改成纯说明，
+绑定统一由本板脚本负责。
+
 工作流：`.github/workflows/build-skyward.yml`
 
 | 步骤 | 做什么 |
@@ -142,9 +165,10 @@ Skyward 的配置是数据，不改代码；第一次就全对的可能性不高
 | 触摸无反应 | 内核触摸驱动是否编进内核（本 ramdisk 内只有 `exfat.ko`，说明其余是内建）。必要时在 `[modules] load` 里点名模块 | 实测可用（`NVT-ts` 已探到） |
 | WLAN 页不可用、Skyward 无法在线更新 | 补 `[wlan]`：`qca_cld3_wlan` 模块 + `/sys/kernel/cnss/fs_ready` + `WCNSS_qcom_cfg.ini` 路径 | 未配置 |
 | 震动没有 | 补 `[haptics]`（`/sys/class/qcom-haptics/lra_frequency_hz`） | 未配置 |
-| `the data partition stays closed: the phone's own table says nothing about /data` | Skyward 只读 `/vendor/etc/fstab.qcom`、`/odm/etc/fstab.qcom`；本板 recovery 里这张表在 `/first_stage_ramdisk/fstab.qcom`，而 `/vendor` 在 recovery 下没挂载 | **待办**：把该表补到 ramdisk 的 `/vendor/etc/fstab.qcom` |
-| `file transfer did not start: open /dev/usb-ffs/mtp/ep0` | USB gadget 目前只配了 adb（`init.recovery.usb.rc` 的 `sys.usb.config=adb`），没建 mtp 功能 | 待办 |
-| 解密 data 失败 | 本 ramdisk 带 keymaster 4.0/4.1 HIDL 与 `qseecomd`，若失败先看 `adb shell dmesg` 与 Skyward 自己报的原因 | 实测 `hwservicemanager` 报 `Could not find android.hardware.keymaster@4.0::IKeymasterDevice/default`，keymaster 未注册 |
+| `the data partition stays closed: the phone's own table says nothing about /data` | Skyward 只读 `/vendor/etc/fstab.qcom`、`/odm/etc/fstab.qcom`；本板的表只在 `/first_stage_ramdisk/fstab.qcom`（来自 `vendor_boot` 的 ramdisk，`fastboot boot` 时也在） | **已修**：`skyward-block` 的 `FILES` 增加第三个路径，见 `patches/0002` |
+| `partitions not mounted: mount …/metadata on /metadata as erofs: No such file or directory` | `/metadata` 目录不存在，`mount` 返回 `ENOENT`；`mount_ro` 只在 `EINVAL/ENODEV` 时才换下一个文件系统，`ENOENT` 直接终止 | **已修**：ramdisk 里补顶层 `/metadata` 目录 |
+| `file transfer did not start: open /dev/usb-ffs/mtp/ep0` | `init.recovery.usb.rc` 挂 functionfs 前没建 `ffs.mtp`，挂载失败；且 `mtp,adb` 链的是内核 `mtp.gs0` | **已修**：见第 1 节；另加 `patches/0003`，让 `sys.usb.ffs.mtp.ready` 在 `none → mtp,adb` 切换后重新置 1 |
+| 解密 data 失败 | 本 ramdisk 带 keymaster 4.0/4.1 HIDL 与 `qseecomd`，若失败先看 `adb shell dmesg` 与 Skyward 自己报的原因 | 之前的 `keymaster@4.0 未注册` 是 `/metadata` 挂不上、super 全未挂载导致的连锁反应；补目录后 keymaster 才会由 Skyward 从 `/vendor` 拉起，待真机复验 |
 
 排错入口：Skyward 把失败原因显示在屏幕上，并且 `adb` 是 **root shell**（无需授权，注意安全）。
 被 Skyward 改写过进程名的 `recovery` 进程可用 `readlink /proc/*/exe | grep recovery` 找到。

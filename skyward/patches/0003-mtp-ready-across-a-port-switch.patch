@@ -1,0 +1,24 @@
+diff --git a/crates/skyward-sys/src/usb.rs b/crates/skyward-sys/src/usb.rs
+index 8e9d840..8499c20 100644
+--- a/crates/skyward-sys/src/usb.rs
++++ b/crates/skyward-sys/src/usb.rs
+@@ -40,10 +40,19 @@ pub fn set(config: &str, timeout: Duration) -> Result<()> {
+     Ok(())
+ }
+ 
++/// What init waits for beside adbd's own before it binds the MTP function:
++/// the recovery writes it once the function has its descriptors. Init clears
++/// it as the port goes to "none", where the recovery still serves MTP and
++/// its descriptors stay written, so it is set again here.
++const MTP_READY: &str = "sys.usb.ffs.mtp.ready";
++
+ /// Hand the port to `config` through "none", which stops the programs
+ /// serving it and takes every function off; init then sets the port up
+ /// once the programs behind the new configuration are ready.
+ pub fn switch(config: &str, timeout: Duration) -> Result<()> {
+     set("none", timeout)?;
++    if MTP.load(Ordering::Relaxed) {
++        set_prop(MTP_READY, "1")?;
++    }
+     set(config, timeout)
+ }

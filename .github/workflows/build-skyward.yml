@@ -190,7 +190,7 @@ jobs:
           NAME: ${{ steps.pack.outputs.name }}
         run: |
           skyward-src/target/release/skyward-pack list "out/$NAME.img" \
-            | grep -E 'system/bin/(recovery|7za|avbctl|resetprop|unzip|zstd)|skyward/|task_profiles|skyward-mtp' || true
+            | grep -E 'system/bin/(recovery|7za|avbctl|resetprop|unzip|zstd)|skyward/|task_profiles|skyward-mtp|metadata$' || true
 
       - name: Zip the image
         working-directory: out

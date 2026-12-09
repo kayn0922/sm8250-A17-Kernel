@@ -1,0 +1,21 @@
+diff --git a/crates/skyward-block/src/fstab.rs b/crates/skyward-block/src/fstab.rs
+index f75cbad..bad0141 100644
+--- a/crates/skyward-block/src/fstab.rs
++++ b/crates/skyward-block/src/fstab.rs
+@@ -4,8 +4,14 @@
+ use anyhow::{Context, Result};
+ use std::path::{Path, PathBuf};
+ 
+-/// Where the phone's own partitions keep the table.
+-pub const FILES: [&str; 2] = ["/vendor/etc/fstab.qcom", "/odm/etc/fstab.qcom"];
++/// Where the phone's own partitions keep the table. The Pad 5 Pro keeps it in
++/// the first-stage ramdisk alone: neither its vendor nor its odm partition
++/// carries one, and the table is read before either is mounted.
++pub const FILES: [&str; 3] = [
++    "/vendor/etc/fstab.qcom",
++    "/odm/etc/fstab.qcom",
++    "/first_stage_ramdisk/fstab.qcom",
++];
+ 
+ /// One filesystem the phone knows about.
+ #[derive(Debug, Clone, PartialEq, Eq)]
