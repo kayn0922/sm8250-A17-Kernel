@@ -92,14 +92,16 @@ Actions → **Build Skyward Recovery** → Run workflow：
 耗时主要在建 Rust：实测（ubuntu-26.04 runner、NDK r29）从派发到出包约 **5.5 分钟**，
 其中编译 `skyward` + 静态 `system-init` + `skyward-pack` 约 4 分钟；缓存命中后更快。
 
-已产出的镜像（可直接下载）：
+已产出的镜像（可直接下载）。**用 06:23 这一版**，它带上了面板亮度补丁，已在真机上点屏验证：
 
 ```
-https://github.com/kayn0922/sm8250-A17-Kernel/releases/download/skyward-48239279454/skyward-20261209-0557-enuma.zip
-sha256 a456590a7444f994ed6a7d31f5fb8ef1e97547dd297561722a58edf98d04ca1f
+https://github.com/kayn0922/sm8250-A17-Kernel/releases/download/skyward-48243087282/skyward-20261209-0623-enuma.zip
+sha256 5672a37a3c463dcbc25bb4a2af580c0cd670ed95c652d3862ac9e0103958443a
 ```
 
-镜像结构已逐项核对：`ANDROID!` v3、内核 50,833,424 字节与底座**逐字节相同**、ramdisk 50,380,721 字节
+之前那版（`skyward-20261209-0557`，sha256 `a456590a…`）能启动、adb 可用，但会因为面板亮度解析失败而退出，屏幕全黑。
+
+镜像结构已逐项核对：`ANDROID!` v3、内核 50,833,424 字节与底座**逐字节相同**、ramdisk 约 50 MB
 （LZ4 legacy，`02214c18`）、`system/bin/recovery` 10,531,880 字节、五个命令全为 `120755 → recovery`、
 `skyward/{system-init,device.toml,MiSansVF.ttf,KirkMono-*}`、`task_profiles.json`、`skyward-mtp.rc` 齐备，
 末尾 `AVBf` 落在 101,220,352、vbmeta 512 字节、rollback index 0（与底座一致），整 128 MiB。
@@ -132,16 +134,20 @@ fastboot flash boot boot_stock.img
 
 Skyward 的配置是数据，不改代码；第一次就全对的可能性不高，按现象改：
 
-| 现象 | 改哪里 |
-|---|---|
-| 黑屏但 adb 能用（`adb devices` 有设备） | 显示走 DRM/KMS 的 `mode_properties`（Qualcomm DPU）。本板 4.19 sde 是否导出了该 blob 未验证；`adb shell dmesg \| grep -i sde` 与 `/sys/kernel/debug/dri/0/` 是第一个检查点 |
-| 界面能出但比例/字号不对 | `[display] density / width / height`，只影响渲染缩放，不影响启动 |
-| 触摸无反应 | 内核触摸驱动是否编进内核（本 ramdisk 内只有 `exfat.ko`，说明其余是内建）。必要时在 `[modules] load` 里点名模块 |
-| WLAN 页不可用、Skyward 无法在线更新 | 补 `[wlan]`：`qca_cld3_wlan` 模块 + `/sys/kernel/cnss/fs_ready` + `WCNSS_qcom_cfg.ini` 路径。sm8250 的配置与 sm8550 不同，需要按本机 `/vendor/etc/wifi/` 实际路径写 |
-| 震动没有 | 补 `[haptics]`（`/sys/class/qcom-haptics/lra_frequency_hz`） |
-| 解密 data 失败 | 本 ramdisk 带 keymaster 4.0/4.1 HIDL 与 `qseecomd`，若失败先看 `adb shell dmesg` 与 Skyward 自己报的原因 |
+| 现象 | 改哪里 | 实测结论 |
+|---|---|---|
+| 黑屏但 adb 能用（`adb devices` 有设备，`dmesg` 里没有 `recovery failed`） | 显示走 DRM/KMS 的 `mode_properties`（Qualcomm DPU） | 本板**不是**这个问题：显示链路正常，卡在面板亮度解析 |
+| 黑屏且 `dmesg` 有 `recovery failed: panel … gives its normal maximum as none of …` | 面板 DT 没有 Skyward 认识的三组「常规最大 / 满量程」属性 | **已修**：k81 面板只给 `mi,mdss-dsi-panel-max-brightness-clone=4095`（背光量程 2047），见 `skyward/patches/0001` |
+| 界面能出但比例/字号不对 | `[display] density / width / height`，只影响渲染缩放，不影响启动 | — |
+| 触摸无反应 | 内核触摸驱动是否编进内核（本 ramdisk 内只有 `exfat.ko`，说明其余是内建）。必要时在 `[modules] load` 里点名模块 | 实测可用（`NVT-ts` 已探到） |
+| WLAN 页不可用、Skyward 无法在线更新 | 补 `[wlan]`：`qca_cld3_wlan` 模块 + `/sys/kernel/cnss/fs_ready` + `WCNSS_qcom_cfg.ini` 路径 | 未配置 |
+| 震动没有 | 补 `[haptics]`（`/sys/class/qcom-haptics/lra_frequency_hz`） | 未配置 |
+| `the data partition stays closed: the phone's own table says nothing about /data` | Skyward 只读 `/vendor/etc/fstab.qcom`、`/odm/etc/fstab.qcom`；本板 recovery 里这张表在 `/first_stage_ramdisk/fstab.qcom`，而 `/vendor` 在 recovery 下没挂载 | **待办**：把该表补到 ramdisk 的 `/vendor/etc/fstab.qcom` |
+| `file transfer did not start: open /dev/usb-ffs/mtp/ep0` | USB gadget 目前只配了 adb（`init.recovery.usb.rc` 的 `sys.usb.config=adb`），没建 mtp 功能 | 待办 |
+| 解密 data 失败 | 本 ramdisk 带 keymaster 4.0/4.1 HIDL 与 `qseecomd`，若失败先看 `adb shell dmesg` 与 Skyward 自己报的原因 | 实测 `hwservicemanager` 报 `Could not find android.hardware.keymaster@4.0::IKeymasterDevice/default`，keymaster 未注册 |
 
 排错入口：Skyward 把失败原因显示在屏幕上，并且 `adb` 是 **root shell**（无需授权，注意安全）。
+被 Skyward 改写过进程名的 `recovery` 进程可用 `readlink /proc/*/exe | grep recovery` 找到。
 
 ---
 
@@ -153,7 +159,9 @@ Skyward 的配置是数据，不改代码；第一次就全对的可能性不高
   recovery 只用得到 ramdisk 里的 init/adbd/库，通常无碍；若出现 keystore/解密类问题，优先怀疑这层版本差。
 - `skyward-pack` 会在镜像末尾写一个**未签名**的 AVB footer（描述符里分区名是 `recovery`，而这里刷的是 `boot`）。
   解锁状态下 bootloader 不校验摘要；**别在锁回去的设备上用**。
-- 产物是 128 MiB（整个 boot 分区），zip 后约 70–90 MiB。
+- 产物是 128 MiB（底座铺满 128 MiB），zip 后约 64 MiB。**本板 boot 分区实测是 192 MiB**（`partition-size:boot`
+  = `0xC000000`），所以 `fastboot boot` 与 `fastboot flash boot` 都能用，但镜像只覆盖前 128 MiB。
+- 真机验证到 2026-12-09：`fastboot boot` 可进 Skyward 界面、触摸可用；`/data` 仍处未挂载（见第 5 节待办）。
 
 ---
 
@@ -162,6 +170,7 @@ Skyward 的配置是数据，不改代码；第一次就全对的可能性不高
 ```
 .github/workflows/build-skyward.yml   云构建（参数化 device / base_url / ref / publish）
 skyward/prepare_base.py               剥掉第三方 recovery 的树，保留 stock ramdisk 与 AVB 布局
+skyward/patches/*.patch               上游尚未覆盖、本机必须的改动（checkout 后按序 git apply）
 skyward/device/enuma.toml             平板 5 Pro 5G
 skyward/device/elish.toml             平板 5 Pro WiFi（除代号/机型外与 enuma 相同）
 skyward/README.md                     本文件
