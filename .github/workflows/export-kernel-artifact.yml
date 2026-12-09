@@ -1,0 +1,40 @@
+name: Export Nova kernel artifact (temporary)
+
+on:
+  push:
+    branches:
+      - nova-export-20261209
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout export branch
+        uses: actions/checkout@v4
+        with:
+          ref: nova-export-20261209
+
+      - name: Download built kernel artifact from run 48106062505
+        uses: actions/download-artifact@v4
+        with:
+          name: enuma-nova-miui-rebindfix2
+          run-id: 48106062505
+          github-token: ${{ github.token }}
+          path: downloaded
+
+      - name: Commit kernel zip into dist/
+        run: |
+          set -e
+          ls -lh downloaded
+          mkdir -p dist
+          cp downloaded/Kernel_*.zip dist/
+          sha256sum dist/* > dist/SHA256SUMS
+          git config user.name 'artifact-export'
+          git config user.email 'artifact-export@users.noreply.github.com'
+          git add -f dist
+          git commit -m 'Export Nova kernel zip for local flash' || echo 'nothing to commit'
+          git push origin HEAD:nova-export-20261209
