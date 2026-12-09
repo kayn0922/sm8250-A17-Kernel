@@ -1,0 +1,141 @@
+# Skyward Recovery for sm8250 平板（enuma / elish）
+
+[Skyward](https://github.com/kirklin/skyward) 是用 Rust 从零写的 recovery，GPL-3.0。
+它**不替换内核**：只把原厂 recovery ramdisk 里的 recovery 服务换成自己，保留原厂 ramdisk 的
+`init`、`adbd`、SELinux 策略和动态库。官方适配的都是 SM8550 以上的新旗舰，**本板（sm8250 平板）没有现成配置**，
+所以这里自建了一份，并解决本板的一个结构性问题：
+
+> **本板没有 recovery 分区**，recovery 在 `boot` 的 ramdisk 里（A/B，`bootctrl.kona`、`first_stage_ramdisk`）。
+> 所以产物是 **boot 镜像**：原镜像的内核 + Skyward 的 ramdisk，铺满整个 boot 分区并以 AVB footer 收尾。
+> 用 `fastboot boot` 临时启动，或 `fastboot flash boot` 常驻。
+
+---
+
+## 1. 它是怎么被构建出来的
+
+`skyward-pack` 只肯在**原厂** recovery 镜像上打包——ramdisk 里还留着 TWRP 的 `twres/` 就直接拒绝。
+本机没有原厂 recovery 包可取，因此链路是：
+
+```
+原厂 recovery ramdisk（TWRP 镜像本身即建立在它之上）
+        │  skyward/prepare_base.py：剥掉 TWRP 加的 twres/、customzip/、sbin/ 等 118 项
+        ▼
+"stock-like" 底座（内核、header、cmdline、AVB footer 与 vbmeta 偏移原样保留）
+        │  skyward-pack recovery：换上 skyward、加 system-init / device.toml / 字体 / 命令链接
+        ▼
+skyward-<date>-<device>.img   ← boot 镜像，128 MiB，带 AVB footer
+```
+
+剥掉的只是 TWRP 自己的树，原厂 ramdisk 的东西一个不动；`system/bin/recovery` 保留，
+因为 packer 正是要覆盖它。底座里 `system/etc/init/hw/init.rc` 的 `on boot → class_start default`
+会把 `service recovery /system/bin/recovery` 拉起，Skyward 由此接管。
+
+工作流：`.github/workflows/build-skyward.yml`
+
+| 步骤 | 做什么 |
+|---|---|
+| Checkout Skyward | 取 `kirklin/skyward` 的指定 ref（`skyward_ref`） |
+| 放配置 | 把 `skyward/device/<codename>.toml` 覆盖到 `devices/` |
+| 工具链 | `rust-toolchain.toml` 指定的 1.100.0 + NDK r29 + cargo-ndk 4.1.2 |
+| 三个产物 | `skyward`（aarch64）、`system-init`（静态）、`skyward-pack`（宿主机） |
+| 底座 | 下载 `base_url`，按 `base_sha256` 校验 |
+| 清洗 + 打包 | 见上面的链路，`skyward-pack list` 会打印最终 ramdisk 里的关键项 |
+| 发布 | 打 zip + sha256，上 artifact，并按 `publish` 建 Release |
+
+---
+
+## 2. 跑之前：把底座镜像放到一个能下载的地方
+
+底座是**整分区镜像**（128 MiB，末尾 `AVBf`）。GitHub 单文件上限 100 MiB，**不能提交进仓库**，
+所以工作流从 `base_url` 下载。最省事的三条路：
+
+1. **本仓库 Release 资产**（推荐）：Releases → Draft a new release → 把镜像拖进去 → 发布，
+   然后把 `https://github.com/kayn0922/sm8250-A17-Kernel/releases/download/<tag>/<file>.img` 填进 `base_url`。
+2. 任意直链对象存储 / 网盘直链（必须 302 到文件本体，不能是要登录的页面）。
+3. 自己的服务器。
+
+当前工作流默认的 `base_sha256` 是这份 TWRP 镜像：
+
+```
+978120db50ce8e3737191266d4cdd76fcdac3d7d3218cff637fcb8c7314b752f  twtp-enuma.img
+```
+
+换底座就把它改掉，或留空（不校验）。
+
+---
+
+## 3. 跑
+
+Actions → **Build Skyward Recovery** → Run workflow：
+
+| 输入 | 默认 | 说明 |
+|---|---|---|
+| `device` | `enuma` | 读 `skyward/device/<codename>.toml` |
+| `base_url` | — | 必填，见上 |
+| `base_sha256` | TWRP 的 sha | 留空跳过校验 |
+| `skyward_ref` | `main` | 分支 / tag / commit，建议锁 commit |
+| `publish` | `true` | 成功后建 Release 并上传镜像 |
+
+耗时主要在建 Rust：首次约 25–40 分钟（NDK 下载 + 全工作区编译），有 rust-cache 之后快很多。
+
+---
+
+## 4. 刷入与回退
+
+```sh
+# 只启动，不写入（推荐先这样验证）
+fastboot boot skyward-<date>-enuma.img
+
+# 需要常驻（本板没有 recovery 分区，Skyward 的“自动重新刷入”也就没有意义）
+fastboot flash boot skyward-<date>-enuma.img
+```
+
+回退：把自己备份的原机 `boot.img` 刷回去
+
+```sh
+fastboot flash boot boot_stock.img
+```
+
+**先备份**：`boot`、`dtbo`、`persist`，以及 `/data`。刷错内核/镜像的表现是黑屏或卡开机，
+但只要 bootloader 还在，`fastboot flash boot` 就能救回来。
+
+---
+
+## 5. 真机上大概率要迭代的三处
+
+Skyward 的配置是数据，不改代码；第一次就全对的可能性不高，按现象改：
+
+| 现象 | 改哪里 |
+|---|---|
+| 黑屏但 adb 能用（`adb devices` 有设备） | 显示走 DRM/KMS 的 `mode_properties`（Qualcomm DPU）。本板 4.19 sde 是否导出了该 blob 未验证；`adb shell dmesg \| grep -i sde` 与 `/sys/kernel/debug/dri/0/` 是第一个检查点 |
+| 界面能出但比例/字号不对 | `[display] density / width / height`，只影响渲染缩放，不影响启动 |
+| 触摸无反应 | 内核触摸驱动是否编进内核（本 ramdisk 内只有 `exfat.ko`，说明其余是内建）。必要时在 `[modules] load` 里点名模块 |
+| WLAN 页不可用、Skyward 无法在线更新 | 补 `[wlan]`：`qca_cld3_wlan` 模块 + `/sys/kernel/cnss/fs_ready` + `WCNSS_qcom_cfg.ini` 路径。sm8250 的配置与 sm8550 不同，需要按本机 `/vendor/etc/wifi/` 实际路径写 |
+| 震动没有 | 补 `[haptics]`（`/sys/class/qcom-haptics/lra_frequency_hz`） |
+| 解密 data 失败 | 本 ramdisk 带 keymaster 4.0/4.1 HIDL 与 `qseecomd`，若失败先看 `adb shell dmesg` 与 Skyward 自己报的原因 |
+
+排错入口：Skyward 把失败原因显示在屏幕上，并且 `adb` 是 **root shell**（无需授权，注意安全）。
+
+---
+
+## 6. 已知边界
+
+- **这不是官方支持的机型**。上游 README 的“支持的机型”里没有 sm8250，本目录的配置是按本板
+  固件（TWRP-1 的 stock ramdisk、`/vendor` 布局、A/B、1600×2560 面板）推出来的第一版。
+- 底座取自 **TWRP 镜像**，它本身建立在 Android 12.1（SDK 32）的 recovery 之上，而系统是 A17 移植包。
+  recovery 只用得到 ramdisk 里的 init/adbd/库，通常无碍；若出现 keystore/解密类问题，优先怀疑这层版本差。
+- `skyward-pack` 会在镜像末尾写一个**未签名**的 AVB footer（描述符里分区名是 `recovery`，而这里刷的是 `boot`）。
+  解锁状态下 bootloader 不校验摘要；**别在锁回去的设备上用**。
+- 产物是 128 MiB（整个 boot 分区），zip 后约 70–90 MiB。
+
+---
+
+## 7. 文件
+
+```
+.github/workflows/build-skyward.yml   云构建（参数化 device / base_url / ref / publish）
+skyward/prepare_base.py               剥掉第三方 recovery 的树，保留 stock ramdisk 与 AVB 布局
+skyward/device/enuma.toml             平板 5 Pro 5G
+skyward/device/elish.toml             平板 5 Pro WiFi（除代号/机型外与 enuma 相同）
+skyward/README.md                     本文件
+```
