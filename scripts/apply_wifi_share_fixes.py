@@ -27,11 +27,16 @@ Problem
 Two fixes
   1. drivers/soc/qcom/subsystem_restart.c: right after the
      "Restart sequence requested ..." pr_info() and before the
-     disable_restart_work check, skip the coupled restart when name == esoc0.
-     This is exactly the block in the supplied .patch, but matched by
-     structure instead of line numbers: the patch hunk says @@ -1900,6 ...
-     while the upstream android16-aptusitu anchor is at line 1239, so a plain
-     `git apply` would reject it.
+     disable_restart_work check, DOWNGRADE esoc0 from a coupled
+     (RESET_SUBSYS_COUPLED) restart to a standalone one (RESET_SOC) so the
+     modem still self-recovers but does not drag wlan down. This is exactly
+     the block in the supplied .patch, but matched by structure instead of
+     line numbers: the patch hunk says @@ -1900,6 ... while the upstream
+     android16-aptusitu anchor is at line 1239, so a plain `git apply` would
+     reject it.
+     NOTE: a previous version returned 0 here (skipping the restart entirely),
+     which left the X55 unable to recover from faults and permanently killed
+     GNSS/QMI_LOC -> GPS could never acquire. Downgrade, do NOT skip.
   2. build.sh: inject a WIFI_SHARE_CONFIG block at the END of SET_CONFIG().
      SET_CONFIG() runs after `make <device>_defconfig` and edits the FINAL
      out/.config with scripts/config. Editing only *_defconfig is NOT enough
@@ -52,7 +57,7 @@ from pathlib import Path
 SSR_C = "drivers/soc/qcom/subsystem_restart.c"
 BUILD_SH = "build.sh"
 
-MARKER_C = 'skipping coupled restart for %s'
+MARKER_C = 'esoc0 downgraded to standalone restart'
 MARKER_SH = 'WIFI_SHARE_CONFIG_BEGIN'
 
 # The upstream Kconfig symbol is ESOC_MDM_4x (lower-case x) - the supplied
@@ -73,12 +78,18 @@ SSR_BLOCK = (
     '\t * calibration and errfatals every ~13 s.  A coupled ("RELATED")\n'
     '\t * restart here resets the wlan subsystem and the cnss IMS/COEX QMI\n'
     '\t * services, which locally deauthenticates the WiFi STA whenever\n'
-    '\t * EasyTether (virp2p + STA/P2P concurrency) is active.  Keep the\n'
-    '\t * modem up for GNSS/QMI_LOC, but do not run the coupled restart.\n'
+    '\t * EasyTether (virp2p + STA/P2P concurrency) is active.\n'
+    '\t *\n'
+    '\t * IMPORTANT: we must NOT skip the restart entirely (a previous "return 0"\n'
+    '\t * attempt left the X55 unable to recover from faults, killing its QMI\n'
+    '\t * transport so GNSS/QMI_LOC died and GPS could never acquire). Instead,\n'
+    '\t * downgrade esoc0 from a coupled restart to a standalone one so the\n'
+    '\t * modem still self-recovers but does not drag the wlan subsystem down.\n'
     '\t */\n'
-    '\tif (!strcmp(name, "esoc0")) {\n'
-    '\t\tpr_warn("subsys-restart: skipping coupled restart for %s\\n", name);\n'
-    '\t\treturn 0;\n'
+    '\tif (!strcmp(name, "esoc0") &&\n'
+    '\t    dev->restart_level == RESET_SUBSYS_COUPLED) {\n'
+    '\t\tpr_warn("subsys-restart: esoc0 downgraded to standalone restart\\n");\n'
+    '\t\tdev->restart_level = RESET_SOC;\n'
     '\t}\n'
 )
 
