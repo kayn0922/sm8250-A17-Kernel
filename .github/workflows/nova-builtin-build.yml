@@ -72,17 +72,11 @@ jobs:
           python3 builder/scripts/apply_wifi_share_fixes.py --kernel-dir kernel --device enuma \
             --fragment builder/configs/enuma_elish_wifi_share.config --check 2>&1 | tee -a build.log
 
-      - name: Prepare Nova source with UAPI 7 backport
-        run: |
-          set -o pipefail
-          git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git --no-checkout kernel/KernelSU 2>&1 | tee -a build.log
-          git -C kernel/KernelSU checkout 5a3ec4145059ed2c4f22c70a16a28a616e104c33
-          test "$(git -C kernel/KernelSU rev-parse HEAD)" = "5a3ec4145059ed2c4f22c70a16a28a616e104c33"
-          python3 builder/scripts/nova_uapi7_patch.py kernel/KernelSU 2>&1 | tee -a build.log
-
       - name: Build enuma MIUI kernel with Nova builtin-new
         id: build
         working-directory: kernel
+        env:
+          NOVA_UAPI7_PATCH: ${{ github.workspace }}/builder/scripts/nova_uapi7_patch.py
         run: |
           set -o pipefail
           chmod +x build.sh

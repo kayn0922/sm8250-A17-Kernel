@@ -68,6 +68,12 @@ nova_branch = (
     '        if [ ! -f KernelSU/kernel/ksu.c ] || [ ! -f KernelSU/kernel/Makefile ] || [ ! -f KernelSU/kernel/Kconfig ]; then\n'
     '            echo "[nova][FATAL] builtin-new integration files missing"; ls -la KernelSU/kernel | head; exit 1\n'
     '        fi\n'
+    '        if [ -n "$NOVA_UAPI7_PATCH" ] && [ -f "$NOVA_UAPI7_PATCH" ]; then\n'
+    '            echo "[nova] applying UAPI 7 backport: $NOVA_UAPI7_PATCH"\n'
+    '            python3 "$NOVA_UAPI7_PATCH" KernelSU || exit 1\n'
+    '        else\n'
+    '            echo "[nova][WARN] NOVA_UAPI7_PATCH not set; UAPI stays at 6"\n'
+    '        fi\n'
     '        ln -sfn ../KernelSU/kernel drivers/kernelsu\n'
     "        grep -q 'obj-$(CONFIG_KSU) += kernelsu/' drivers/Makefile || printf '\\nobj-$(CONFIG_KSU) += kernelsu/\\n' >> drivers/Makefile\n"
     '        grep -q \'source "drivers/kernelsu/Kconfig"\' drivers/Kconfig || sed -i \'/endmenu/i\\source "drivers/kernelsu/Kconfig"\' drivers/Kconfig\n'
