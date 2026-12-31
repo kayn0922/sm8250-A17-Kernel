@@ -49,7 +49,9 @@ jobs:
           if grep -qF 'nova_419_compat.py' builder/scripts/nova_root_patch.py; then
             echo "[nova][FATAL] stale 4.19 patch hook still present"; exit 1
           fi
-          echo "[nova] builtin-new integration verified (no 4.19 backport scripts)"
+          grep -F 'KERNEL_SU_UAPI_VERSION 7' builder/scripts/nova_uapi7_patch.py
+          grep -F 'KSU_IOCTL_GET_UID_POLICY_SNAPSHOT' builder/scripts/nova_uapi7_patch.py
+          echo "[nova] builtin-new integration verified (no 4.19 backport scripts; UAPI 7 backport present)"
 
       - name: Apply kernel and Nova patches
         env:
@@ -59,6 +61,24 @@ jobs:
         run: |
           set -o pipefail
           bash builder/scripts/apply_patches.sh kernel enuma none 2>&1 | tee -a build.log
+
+      - name: Apply stability and WiFi-share fixes
+        run: |
+          set -o pipefail
+          python3 builder/scripts/apply_stability_fixes.py --kernel-dir kernel --devices enuma 2>&1 | tee -a build.log
+          python3 builder/scripts/apply_wifi_share_fixes.py --kernel-dir kernel --device enuma \
+            --fragment builder/configs/enuma_elish_wifi_share.config 2>&1 | tee -a build.log
+          python3 builder/scripts/apply_stability_fixes.py --kernel-dir kernel --devices enuma --check 2>&1 | tee -a build.log
+          python3 builder/scripts/apply_wifi_share_fixes.py --kernel-dir kernel --device enuma \
+            --fragment builder/configs/enuma_elish_wifi_share.config --check 2>&1 | tee -a build.log
+
+      - name: Prepare Nova source with UAPI 7 backport
+        run: |
+          set -o pipefail
+          git clone https://github.com/SukiSU-Nova/SukiSU-Nova.git --no-checkout kernel/KernelSU 2>&1 | tee -a build.log
+          git -C kernel/KernelSU checkout 5a3ec4145059ed2c4f22c70a16a28a616e104c33
+          test "$(git -C kernel/KernelSU rev-parse HEAD)" = "5a3ec4145059ed2c4f22c70a16a28a616e104c33"
+          python3 builder/scripts/nova_uapi7_patch.py kernel/KernelSU 2>&1 | tee -a build.log
 
       - name: Build enuma MIUI kernel with Nova builtin-new
         id: build
