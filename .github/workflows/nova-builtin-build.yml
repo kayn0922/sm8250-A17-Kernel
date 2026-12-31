@@ -66,7 +66,7 @@ jobs:
         run: |
           set -o pipefail
           chmod +x build.sh
-          bash build.sh enuma nova miui 2>&1 | tee -a ../build.log
+          MAKEFLAGS="KSU_VERSION=35203" bash build.sh enuma nova miui 2>&1 | tee -a ../build.log
 
       - name: Upload raw kernel zip fallback
         if: always()
